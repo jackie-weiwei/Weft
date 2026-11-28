@@ -2,6 +2,15 @@
 
 Weft 是 C++20 桌面 UI 头文件库。本文使用 Windows 和 MSVC，渲染可选 Direct2D 或 GDI+，默认使用 Direct2D。
 
+## 项目特点
+
+- **注重渲染性能。** Direct2D 支持按脏区域局部重绘。给 `ListView` 或 `GridView` 设置条目构建器和固定的 `itemExtent`，就能按可见区和附近的缓存范围构建条目。
+- **API 简洁。** 用声明式组件和具名选项组织布局，用 `bind()` 连接表单和状态。CMake 通过 `add_subdirectory()` 和 `Weft::Win32` 接入。
+- **发布文件少。** Weft 的头文件随应用一起编译。仅使用系统资源的 Hello World 示例启用静态 MSVC 运行库（`/MT`）后，可以发布为单个 `.exe`。
+- **异步任务跟随组件生命周期。** `runTask()` 执行后台任务，`runWithProgress()` 报告进度。卸载组件时发出取消信号并拦截迟到的 UI 回调。`asyncSubmit()` 会拦截执行期间的重复提交。
+- **支持常见 Windows 桌面交互。** 支持原生输入法、系统剪贴板、键盘焦点和每显示器 DPI 缩放。
+- **支持自定义绘制。** `CustomPaint` 通过统一的 `Canvas` 接口绘制图表和波形，同一份绘制代码可用于两种 Windows 后端。[后端切换示例](../examples/backend_switch/main.cpp)
+
 ## 运行示例
 
 准备 Visual Studio 的「使用 C++ 的桌面开发」工作负载、Windows SDK、CMake 3.24 或更新版本，以及 Ninja。在 Visual Studio 的 **x64 Native Tools Command Prompt** 里进入仓库目录，执行以下命令。
@@ -19,6 +28,17 @@ ctest --test-dir build --output-on-failure
 | `build\weft_task_queue.exe` | 搜索与选择任务，通过表单异步保存到内存。 |
 | `build\weft_signal_studio.exe` | 使用滑块、开关和预设实时改变合成波形。 |
 | `build\weft_backend_switch.exe` | 用同一界面体验 Direct2D 和 GDI+，通过启动参数选择。 |
+
+### 构建单文件发布示例
+
+在新的 `build-release` 目录配置 Release，选择静态 MSVC 运行库，再单独构建 Hello World。
+
+```bat
+cmake -S . -B build-release -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded -DWEFT_BUILD_EXAMPLES=ON
+cmake --build build-release --target weft_hello_world
+```
+
+示例的发布文件是 `build-release\weft_hello_world.exe`。如果应用加载自带字体、图片等资源，发布时需一并带上用到的资源。
 
 ## 接入自己的项目
 

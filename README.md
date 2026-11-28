@@ -19,9 +19,12 @@ Direct2D is the default.
 
 ## Features
 
-- Compose layouts with widgets such as `Row`, `Column`, and `ListView`.
-- Bind form fields to state with `bind()` and manage submissions with `asyncSubmit()`.
-- Run background work with `runTask()`. A task is cancelled when its widget unmounts.
+- **Efficient native rendering.** Direct2D uses dirty regions for incremental redraws. With an item builder and a fixed `itemExtent`, `ListView` and `GridView` build items in and near the viewport.
+- **Concise C++20 APIs.** Compose layouts with widgets and named options, connect form fields to state with `bind()`, and integrate through a single CMake target, `Weft::Win32`.
+- **Compact deployment.** Weft compiles into the application. With the static MSVC runtime (`/MT`), the asset-free Hello World example ships as a single `.exe`.
+- **Widget-scoped async work.** Start work with `runTask()` or report progress with `runWithProgress()`. Unmounting the widget requests cancellation and suppresses pending UI callbacks. `asyncSubmit()` guards against repeated submissions while work is in progress.
+- **Windows desktop integration.** Use native IME input, the Windows clipboard, keyboard focus, and per-monitor DPI scaling.
+- **Custom drawing.** Use `CustomPaint` and the same `Canvas` API for charts, waveforms, and other visuals on Windows renderers. [Backend Switch demo](examples/backend_switch/main.cpp)
 
 ## Add Weft to your application
 
