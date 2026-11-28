@@ -1,0 +1,446 @@
+#include "weft.h"
+
+#include <cmath>
+#include <iostream>
+#include <memory>
+#include <optional>
+#include <stdexcept>
+#include <unordered_map>
+
+static int testCount = 0;
+
+static void expect(bool condition, const char* message)
+{
+    if (!condition)
+    {
+        throw std::runtime_error(message);
+    }
+}
+
+static void expectNear(float actual, float expected, const char* message)
+{
+    if (!(std::fabs(actual - expected) <= 0.001f))
+    {
+        throw std::runtime_error(message);
+    }
+}
+
+class LayoutCanvas final : public Canvas
+{
+public:
+    void save() override {}
+    void restore() override {}
+    void translate(float, float) override {}
+    void scale(float, float) override {}
+    void pushClipRect(const Rect&) override {}
+    void popClip() override {}
+    void clear(const Color&) override {}
+    void fillRect(const Rect&, const Paint&) override {}
+    void drawRect(const Rect&, const Paint&) override {}
+    void drawLine(const Point&, const Point&, const Paint&) override {}
+    void fillPath(const Path&, const Paint&) override {}
+    void drawPath(const Path&, const Paint&) override {}
+    Size imageSize(const std::string&) override { return {}; }
+    void drawImage(const std::string&, const Rect&, const Rect&, float) override {}
+    void fillRoundedRect(const Rect&, float, const Paint&) override {}
+    void drawRoundedRect(const Rect&, float, const Paint&) override {}
+    void drawText(const std::string&, const Point&, const Paint&, float, const std::string&) override {}
+    Size measureText(const std::string&, float, const std::string&) override { return {}; }
+    bool hasFontFamily(const std::string&) const noexcept override { return false; }
+};
+
+class TestReconciledWidget final : public Widget
+{
+public:
+    explicit TestReconciledWidget(std::optional<std::size_t> id = std::nullopt)
+        : m_id(id)
+    {
+    }
+
+    [[nodiscard]] std::optional<std::size_t>
+        reconciliationId() const noexcept override
+    {
+        return m_id;
+    }
+
+private:
+    std::optional<std::size_t> m_id;
+};
+
+static void testBoxConstraints()
+{
+    const BoxConstraints constraints {
+        10.0f,
+        20.0f,
+        5.0f,
+        15.0f,
+    };
+
+    const Size small = constraints.constrain({ 2.0f, 1.0f });
+    expectNear(small.width, 10.0f, "width should clamp to minimum");
+    expectNear(small.height, 5.0f, "height should clamp to minimum");
+
+    const Size large = constraints.constrain({ 80.0f, 40.0f });
+    expectNear(large.width, 20.0f, "width should clamp to maximum");
+    expectNear(large.height, 15.0f, "height should clamp to maximum");
+
+    const BoxConstraints tight = BoxConstraints::tight({ 7.0f, 9.0f });
+    const Size tightResult = tight.constrain({ 100.0f, 100.0f });
+    expectNear(tightResult.width, 7.0f, "tight width should be fixed");
+    expectNear(tightResult.height, 9.0f, "tight height should be fixed");
+
+    const BoxConstraints loose = BoxConstraints::loose({ 30.0f, 40.0f });
+    const Size looseResult = loose.constrain({ 50.0f, 60.0f });
+    expectNear(looseResult.width, 30.0f, "loose width should cap maximum");
+    expectNear(looseResult.height, 40.0f, "loose height should cap maximum");
+    ++testCount;
+}
+
+static void testDirtyRegion()
+{
+    DirtyRegion region;
+    expect(region.empty(), "new DirtyRegion should be empty");
+
+    region.add({ 0.0f, 0.0f, 10.0f, 10.0f });
+    region.add({ 10.0f, 0.0f, 5.0f, 4.0f });
+    expect(!region.empty(), "non-empty rect should mark region dirty");
+    expect(region.rects().size() == 1, "touching rects should merge");
+
+    const Rect merged = region.boundingRect();
+    expectNear(merged.x, 0.0f, "merged bounds x should match");
+    expectNear(merged.y, 0.0f, "merged bounds y should match");
+    expectNear(merged.width, 15.0f, "merged bounds width should include both rects");
+    expectNear(merged.height, 10.0f, "merged bounds height should include both rects");
+
+    region.add({ 100.0f, 100.0f, 1.0f, 1.0f });
+    expect(region.rects().size() == 2, "separate rects should remain fragmented");
+    expectNear(region.boundingRect().width, 101.0f, "bounds should include far rect");
+    expectNear(region.boundingRect().height, 101.0f, "bounds should include far rect");
+
+    region.add({ 2.0f, 2.0f, 0.0f, 10.0f });
+    expect(region.rects().size() == 2, "empty rects should be ignored");
+
+    region.clear();
+    expect(region.empty(), "clear should reset DirtyRegion");
+    ++testCount;
+}
+
+static void testPathCommands()
+{
+    Path path;
+    expect(path.empty(), "new Path should be empty");
+
+    path.moveTo({ 1.0f, 2.0f })
+        .lineTo({ 3.0f, 4.0f })
+        .quadraticTo({ 5.0f, 6.0f }, { 7.0f, 8.0f })
+        .cubicTo({ 9.0f, 10.0f }, { 11.0f, 12.0f }, { 13.0f, 14.0f })
+        .close();
+
+    const auto& commands = path.commands();
+    expect(commands.size() == 5, "Path should record each command");
+    expect(commands[0].kind == PathCommandKind::MoveTo, "first command should be MoveTo");
+    expect(commands[1].kind == PathCommandKind::LineTo, "second command should be LineTo");
+    expect(commands[2].kind == PathCommandKind::QuadraticTo, "third command should be QuadraticTo");
+    expect(commands[3].kind == PathCommandKind::CubicTo, "fourth command should be CubicTo");
+    expect(commands[4].kind == PathCommandKind::Close, "last command should be Close");
+    expectNear(commands[3].points[2].x, 13.0f, "cubic end x should be stored");
+    expectNear(commands[3].points[2].y, 14.0f, "cubic end y should be stored");
+    ++testCount;
+}
+
+static void testWidgetObjectOwnership()
+{
+    WidgetObject empty;
+    expect(!empty, "default WidgetObject should be empty");
+
+    WidgetObject boxObject(makeWidget<SizedBox>(12.0f, 8.0f));
+    expect(static_cast<bool>(boxObject), "WidgetObject should hold a widget");
+
+    WidgetPtr box = std::move(boxObject).take();
+    expect(box != nullptr, "take should return the owned widget");
+    expect(dynamic_cast<SizedBox*>(box.get()) != nullptr, "taken widget should keep its type");
+
+    WidgetPtr reconciled = makeWidget<TestReconciledWidget>(42u);
+    expect(
+        reconciled->reconciliationId().has_value() &&
+            *reconciled->reconciliationId() == 42u,
+        "custom widget should expose reconciliation id");
+    ++testCount;
+}
+
+static void testStyleHelpers()
+{
+    const EdgeInsets all = EdgeInsets::all(4.0f);
+    expectNear(all.horizontal(), 8.0f, "all insets should affect both horizontal sides");
+    expectNear(all.vertical(), 8.0f, "all insets should affect both vertical sides");
+
+    const EdgeInsets symmetric = EdgeInsets::symmetric(3.0f, 5.0f);
+    expectNear(symmetric.horizontal(), 6.0f, "symmetric horizontal inset should double");
+    expectNear(symmetric.vertical(), 10.0f, "symmetric vertical inset should double");
+
+    expect(!BorderSide::solid(Colors::transparent, 1.0f).visible(),
+        "transparent border should not be visible");
+    expect(BorderSide::solid(Colors::black, 1.0f).visible(),
+        "opaque border with positive width should be visible");
+    expect(!BorderSide::solid(Colors::black, 0.0f).visible(),
+        "zero-width border should not be visible");
+    ++testCount;
+}
+
+static void testFlexSpacing()
+{
+    LayoutCanvas canvas;
+    SizedBox first(SizedBoxOptions {.width = 20.0f, .height = 15.0f});
+    Spacer flexible(SpacerOptions {});
+    SizedBox last(SizedBoxOptions {.width = 30.0f, .height = 25.0f});
+    Element firstElement(&first);
+    Element flexElement(&flexible);
+    Element lastElement(&last);
+    std::vector<Point> offsets;
+    const BoxConstraints constraints = BoxConstraints::loose({ 100.0f, 80.0f });
+    const std::vector<Element*> children {&firstElement, &flexElement, &lastElement};
+
+    Row row(RowOptions {.spacing = 5.0f});
+    const Size rowContent = row.layoutChildren(constraints, canvas, children, offsets);
+    expectNear(rowContent.width, 100.0f, "row should account for exactly two gaps");
+    expectNear(offsets[0].x, 0.0f, "row should have no leading gap");
+    expectNear(offsets[1].x, 25.0f, "row should put a gap after the first child");
+    expectNear(flexElement.size().width, 40.0f, "row gaps should reduce the remaining flex width");
+    expectNear(offsets[2].x, 70.0f, "row should put a gap after the flexible child");
+
+    Column column(ColumnOptions {.spacing = 4.0f});
+    const Size columnContent = column.layoutChildren(constraints, canvas, children, offsets);
+    expectNear(columnContent.height, 80.0f, "column should account for exactly two gaps");
+    expectNear(offsets[0].y, 0.0f, "column should have no leading gap");
+    expectNear(offsets[1].y, 19.0f, "column should put a gap after the first child");
+    expectNear(flexElement.size().height, 32.0f, "column gaps should reduce the remaining flex height");
+    expectNear(offsets[2].y, 55.0f, "column should put a gap after the flexible child");
+
+    const Size empty = row.layoutChildren(constraints, canvas, {}, offsets);
+    expectNear(empty.width, 0.0f, "row should have no gap without children");
+    const Size single = column.layoutChildren(constraints, canvas, {&lastElement}, offsets);
+    expectNear(single.height, 25.0f, "column should have no gap with one child");
+    ++testCount;
+}
+
+static void testFixedExtentList()
+{
+    const auto itemBuilder = [](std::size_t) -> WidgetObject {
+        return SizedBox({.width = 10.0f, .height = 50.0f});
+    };
+    const auto rejects = [](ListViewOptions options) {
+        try
+        {
+            (void)ListView::fixedExtent(std::move(options));
+        }
+        catch (const std::invalid_argument&)
+        {
+            return true;
+        }
+        return false;
+    };
+    expect(rejects({.itemBuilder = itemBuilder}), "fixed-extent lists must specify a row height");
+    expect(rejects({.itemExtent = 50.0f}), "fixed-extent lists must specify a builder");
+    expect(rejects({.itemBuilder = itemBuilder, .itemExtent = 0.0f}),
+        "fixed-extent lists must reject a zero row height");
+    expect(rejects({.itemBuilder = itemBuilder, .itemExtent = std::numeric_limits<float>::infinity()}),
+        "fixed-extent lists must reject a non-finite row height");
+    expect(rejects({.itemBuilder = itemBuilder, .itemExtent = 50.0f,
+        .children = Children(SizedBox(SizedBoxOptions {}))}),
+        "fixed-extent lists must reject static children");
+
+    auto list = ListView::fixedExtent({
+        .itemCount = 1000,
+        .itemBuilder = itemBuilder,
+        .itemExtent = 50.0f,
+        .itemKey = [](std::size_t index) { return 1000 - index; },
+    });
+    Element element(&list);
+    BuildContext context(element);
+    const WidgetList children = list.buildChildren(context);
+    expect(children.size() >= 2 && children.size() < 1000,
+        "fixed-extent list should build only a window of rows");
+    expect(children[0]->reconciliationId() == std::size_t{1000} &&
+        children[1]->reconciliationId() == std::size_t{999},
+        "builder list rows should reconcile with their supplied keys");
+
+    auto tinyRows = ListView::fixedExtent({
+        .itemCount = 3,
+        .itemBuilder = itemBuilder,
+        .itemExtent = std::numeric_limits<float>::min(),
+    });
+    Element tinyElement(&tinyRows);
+    BuildContext tinyContext(tinyElement);
+    expect(tinyRows.buildChildren(tinyContext).size() == 3,
+        "a viewport covering more rows than representable should clamp to the item count");
+    ++testCount;
+}
+
+static void testListItems()
+{
+    std::vector<std::size_t> values {30, 10, 20};
+    std::vector<std::size_t> built;
+    const auto build = [&built](std::size_t value) {
+        built.push_back(value);
+        return SizedBox({.width = 10.0f, .height = 50.0f});
+    };
+
+    auto object = ListView::items(values, {.itemExtent = 50.0f}, build, std::identity{});
+    values.clear();
+    expect(built.empty(), "item factories should defer building rows");
+    auto widget = std::move(object).take();
+    auto* list = dynamic_cast<ListView*>(widget.get());
+    expect(list != nullptr, "a nonempty item snapshot should yield a list");
+    Element element(list);
+    BuildContext context(element);
+    const auto children = list->buildChildren(context);
+    expect(built == std::vector<std::size_t>({30, 10, 20}), "builders should receive snapshot values in order");
+    expect(children.size() == 3 && children[0]->reconciliationId() == std::size_t{30}
+        && children[1]->reconciliationId() == std::size_t{10},
+        "stable row keys should be derived from the same snapshot as the builders");
+
+    auto noKey = ListView::items(std::vector<std::size_t> {42}, {.itemExtent = 50.0f}, build);
+    auto noKeyWidget = std::move(noKey).take();
+    auto* noKeyList = dynamic_cast<ListView*>(noKeyWidget.get());
+    expect(noKeyList != nullptr, "item factories should accept an omitted key renderer");
+    Element noKeyElement(noKeyList);
+    BuildContext noKeyContext(noKeyElement);
+    const auto noKeyChildren = noKeyList->buildChildren(noKeyContext);
+    expect(noKeyChildren.size() == 1 && noKeyChildren[0]->reconciliationId() == std::size_t{0},
+        "rows should use their position if no key is provided");
+
+    auto empty = ListView::items(std::vector<std::size_t>{},
+        {.itemExtent = 50.0f, .empty = Text({.value = "No matching items"})}, build);
+    auto emptyWidget = std::move(empty).take();
+    expect(dynamic_cast<Text*>(emptyWidget.get()) != nullptr && built.size() == 4,
+        "an empty snapshot should return its fallback without building rows");
+
+    bool rejectedExtent = false;
+    try
+    {
+        (void)ListView::items(std::vector<std::size_t>{}, {.empty = Text({.value = "Empty"})}, build);
+    }
+    catch (const std::invalid_argument&)
+    {
+        rejectedExtent = true;
+    }
+    expect(rejectedExtent, "the item factory should validate row extent even for empty snapshots");
+    ++testCount;
+}
+
+struct TestListRecord
+{
+    std::string id;
+    std::size_t numericId;
+};
+
+struct TestListState
+{
+    std::unordered_map<std::string, std::size_t> rowStates;
+    std::size_t nextState {};
+};
+
+class TestListRow final : public Widget
+{
+public:
+    TestListRow(std::string id, TestListState& observed)
+        : m_id(std::move(id)), m_observed(observed) {}
+
+    WidgetObject build(BuildContext& context) override
+    {
+        auto& state = context.state<std::size_t>();
+        if (state == 0)
+        {
+            state = ++m_observed.nextState;
+        }
+        m_observed.rowStates[m_id] = state;
+        return {};
+    }
+
+private:
+    std::string m_id;
+    TestListState& m_observed;
+};
+
+class TestKeyedList final : public Widget
+{
+public:
+    void setItems(std::vector<TestListRecord> values, bool numericKeys = false)
+    {
+        setState([&] {
+            snapshot = std::make_shared<const std::vector<TestListRecord>>(std::move(values));
+            m_numericKeys = numericKeys;
+            builtItems.clear();
+        });
+    }
+
+    WidgetObject build(BuildContext&) override
+    {
+        const auto row = [this](const TestListRecord& item) {
+            builtItems.push_back(&item);
+            return TestListRow(item.id, observed);
+        };
+        if (m_numericKeys)
+        {
+            return ListView::items(snapshot, {.itemExtent = 50.0f}, row,
+                [](const TestListRecord& item) { return item.numericId; });
+        }
+        return ListView::items(snapshot, {.itemExtent = 50.0f}, row,
+            [](const TestListRecord& item) -> std::string_view { return item.id; });
+    }
+
+    std::shared_ptr<const std::vector<TestListRecord>> snapshot;
+    std::vector<const TestListRecord*> builtItems;
+    TestListState observed;
+
+private:
+    bool m_numericKeys {};
+};
+
+static void testStringListKeyReconciliation()
+{
+    TestKeyedList list;
+    list.setItems({{"1", 1}, {"JOB-2", 2}, {"job-2", 3}});
+    Element root(&list);
+    LayoutCanvas canvas;
+    const auto constraints = BoxConstraints::tight({300.0f, 240.0f});
+    root.layout(constraints, canvas);
+    const auto original = list.observed.rowStates;
+    expect(original.size() == 3, "all three rows should initialize their state");
+    expect(!list.builtItems.empty() && list.builtItems.front() == &list.snapshot->front(),
+        "the builder should receive the original shared snapshot without copying items");
+
+    list.setItems({{"job-2", 3}, {"1", 1}, {"JOB-2", 2}});
+    root.layout(constraints, canvas);
+    expect(list.observed.rowStates == original,
+        "reordering should keep state with each exact text key, including case differences");
+
+    list.setItems({{"1", 1}}, true);
+    root.layout(constraints, canvas);
+    expect(list.observed.rowStates.at("1") != original.at("1"),
+        "the text key '1' and numeric key 1 should have separate identities");
+    ++testCount;
+}
+
+int main()
+{
+    try
+    {
+        testBoxConstraints();
+        testDirtyRegion();
+        testPathCommands();
+        testWidgetObjectOwnership();
+        testStyleHelpers();
+        testFlexSpacing();
+        testFixedExtentList();
+        testListItems();
+        testStringListKeyReconciliation();
+        std::cout << "Passed " << testCount << " core tests\n";
+        return 0;
+    }
+    catch (const std::exception& exception)
+    {
+        std::cerr << "Core test failed: " << exception.what() << '\n';
+        return 1;
+    }
+}
