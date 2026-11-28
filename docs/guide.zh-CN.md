@@ -105,3 +105,10 @@ build\weft_backend_switch.exe --backend gdiplus
 ![任务队列的异步编辑表单](screenshots/task-editor.png)
 
 例子都使用公共接口。可以直接看[仪表盘](../examples/dashboard/main.cpp)的图表、[任务队列](../examples/task_queue/main.cpp)的筛选和保存，或[信号工作室](../examples/signal_studio/main.cpp)的控件绑定。
+
+## 开发里程碑
+
+| 里程碑 | 当前状态 | 验收条件 |
+| --- | --- | --- |
+| [Linux 支持](https://github.com/jackie-weiwei/Weft/milestone/1) | 已有实验性的原生 X11 后端 | 在 Linux 上独立构建并运行示例，为窗口生命周期、键鼠输入、剪贴板和 DPI 缩放补齐回归测试。 |
+| [macOS 支持](https://github.com/jackie-weiwei/Weft/milestone/2) | 计划新增原生后端 | 接入原生窗口和渲染，在 Apple Silicon 上构建并运行示例，验证窗口生命周期、键鼠输入、剪贴板和 Retina 缩放。 |

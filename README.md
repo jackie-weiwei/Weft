@@ -90,6 +90,13 @@ ctest --test-dir build --output-on-failure
 .\build\weft_signal_studio.exe
 ```
 
+## Development roadmap
+
+| Milestone | Current status | Completion criteria |
+| --- | --- | --- |
+| [Linux support](https://github.com/jackie-weiwei/Weft/milestone/1) | Experimental native X11 backend | Build and run a demo on Linux. Add regression coverage for window lifecycle, keyboard and mouse input, clipboard, and DPI scaling. |
+| [macOS support](https://github.com/jackie-weiwei/Weft/milestone/2) | Planned native backend | Integrate native windowing and rendering. Build and run a demo on Apple Silicon, and verify window lifecycle, keyboard and mouse input, clipboard, and Retina scaling. |
+
 ## Material Symbols
 
 For optional icon definitions, include `material_symbols_icons.h`. Supply a
