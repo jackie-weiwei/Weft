@@ -3,6 +3,21 @@
 Weft is a header-only C++20 library for building Windows desktop interfaces.
 It uses Direct2D by default and builds with MSVC and the Windows SDK.
 
+[中文使用说明](docs/guide.zh-CN.md)
+
+## Demo gallery
+
+![Weft operations dashboard running on Direct2D](docs/screenshots/dashboard.png)
+
+[Operations Dashboard](examples/dashboard/main.cpp) shows service metrics and a time-range chart drawn with `CustomPaint`.
+
+| [Task Queue](examples/task_queue/main.cpp) | [Signal Studio](examples/signal_studio/main.cpp) |
+| --- | --- |
+| ![Weft Task Queue](docs/screenshots/task-queue.png) | ![Weft Signal Studio](docs/screenshots/signal-studio.png) |
+| Search tasks, select a row, and save changes to an in-memory queue with an asynchronous form. | Adjust a synthesized signal and see the waveform respond to sliders and presets. |
+
+## Features
+
 - Compose layouts with widgets such as `Row`, `Column`, and `ListView`.
 - Bind form fields to state with `bind()` and manage submissions with `asyncSubmit()`.
 - Run background work with `runTask()`. A task is cancelled when its widget unmounts.
@@ -35,7 +50,7 @@ int main()
 source encoding, and Windows libraries. Use `Weft::Core` and `weft.h` for
 platform-independent widget code.
 
-## Build the example and run the tests
+## Build the demos and run the tests
 
 From a Visual Studio developer shell with Ninja available, run the following
 commands in the repository root.
@@ -45,6 +60,9 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DWEFT_BUILD_EXAMPLES=ON
 cmake --build build
 ctest --test-dir build --output-on-failure
 .\build\weft_hello_world.exe
+.\build\weft_dashboard.exe
+.\build\weft_task_queue.exe
+.\build\weft_signal_studio.exe
 ```
 
 ## Material Symbols
