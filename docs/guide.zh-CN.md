@@ -1,6 +1,6 @@
 # Weft 使用说明
 
-Weft 是 C++20 桌面 UI 头文件库。本文使用 Windows、MSVC 和 Direct2D。
+Weft 是 C++20 桌面 UI 头文件库。本文使用 Windows 和 MSVC，渲染可选 Direct2D 或 GDI+，默认使用 Direct2D。
 
 ## 运行示例
 
@@ -18,6 +18,7 @@ ctest --test-dir build --output-on-failure
 | `build\weft_dashboard.exe` | 组合运营指标、自绘趋势图，并交互切换时间范围。 |
 | `build\weft_task_queue.exe` | 搜索与选择任务，通过表单异步保存到内存。 |
 | `build\weft_signal_studio.exe` | 使用滑块、开关和预设实时改变合成波形。 |
+| `build\weft_backend_switch.exe` | 用同一界面体验 Direct2D 和 GDI+，通过启动参数选择。 |
 
 ## 接入自己的项目
 
@@ -71,6 +72,28 @@ int main()
 ```
 
 `context.state<T>()` 在组件重建时保存状态。`bind()` 自动把输入框的值写回字段并请求重建。按钮需要同时更改多个字段时，把这次更新放进 `setState()`。
+
+## 选择 Direct2D 或 GDI+
+
+两种后端都通过 `Weft::Win32` 使用。创建 `Win32App` 时，给 `Win32AppOptions::backend` 指定 `Win32RenderBackend::GdiPlus` 即可使用 GDI+。
+
+```cpp
+Win32App app({
+    .window = {.title = "My App"},
+    .backend = Win32RenderBackend::GdiPlus,
+});
+```
+
+可以用 `Win32RenderBackend::Direct2D` 显式选择 Direct2D。要查看同一界面在两种后端下的效果，按[运行示例](#运行示例)中的命令完成构建，再运行以下任一命令。
+
+```bat
+build\weft_backend_switch.exe --backend d2d
+build\weft_backend_switch.exe --backend gdiplus
+```
+
+省略 `--backend` 时使用 Direct2D。后端在窗口启动时选择，重新运行即可切换。 [示例源码](../examples/backend_switch/main.cpp)
+
+![Weft 后端切换示例在 GDI+ 下运行的实拍](screenshots/backend-gdiplus.png)
 
 ## 把布局、表单和后台任务串起来
 

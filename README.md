@@ -1,7 +1,8 @@
 # Weft
 
 Weft is a header-only C++20 library for building Windows desktop interfaces.
-It uses Direct2D by default and builds with MSVC and the Windows SDK.
+It builds with MSVC and the Windows SDK and supports Direct2D and GDI+.
+Direct2D is the default.
 
 [中文使用说明](docs/guide.zh-CN.md)
 
@@ -49,6 +50,30 @@ int main()
 `Weft::Win32` provides the include directory, C++20 compile features, UTF-8
 source encoding, and Windows libraries. Use `Weft::Core` and `weft.h` for
 platform-independent widget code.
+
+## Choose a rendering backend
+
+Both Windows backends are available through `Weft::Win32`. Set
+`Win32AppOptions::backend` when creating the app to select GDI+.
+
+```cpp
+Win32App app({
+    .window = {.title = "Hello, Weft"},
+    .backend = Win32RenderBackend::GdiPlus,
+});
+```
+
+Use `Win32RenderBackend::Direct2D` to select Direct2D explicitly. The
+[Backend Switch demo](examples/backend_switch/main.cpp) renders the same
+interface on the backend selected at startup. After building the examples,
+run either command. Launching without `--backend` selects Direct2D.
+
+```powershell
+.\build\weft_backend_switch.exe --backend d2d
+.\build\weft_backend_switch.exe --backend gdiplus
+```
+
+[Screenshot of the demo running on GDI+](docs/screenshots/backend-gdiplus.png)
 
 ## Build the demos and run the tests
 

@@ -53,6 +53,7 @@ if(WEFT_BUILD_EXAMPLES)
     add_weft_example(dashboard)
     add_weft_example(task_queue)
     add_weft_example(signal_studio)
+    add_weft_example(backend_switch)
 endif()
 
 if(NOT DEFINED WEFT_BUILD_TESTS AND DEFINED DEUI_BUILD_TESTS)
