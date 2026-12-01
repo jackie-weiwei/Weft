@@ -54,6 +54,19 @@ if(WEFT_BUILD_EXAMPLES)
     add_weft_example(task_queue)
     add_weft_example(signal_studio)
     add_weft_example(backend_switch)
+    add_weft_example(color_lab)
+    add_weft_example(weekend_atlas)
+    add_weft_example(sunroom_planner)
+
+    set(weekend_atlas_photo "${CMAKE_CURRENT_SOURCE_DIR}/examples/weekend_atlas/assets/lisbon.jpg")
+    set(weekend_atlas_assets "$<TARGET_FILE_DIR:weft_weekend_atlas>/weft_weekend_atlas_assets")
+    add_custom_target(weft_weekend_atlas_assets
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${weekend_atlas_assets}"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "${weekend_atlas_photo}" "${weekend_atlas_assets}/lisbon.jpg"
+        DEPENDS "${weekend_atlas_photo}"
+        VERBATIM)
+    add_dependencies(weft_weekend_atlas weft_weekend_atlas_assets)
 endif()
 
 if(NOT DEFINED WEFT_BUILD_TESTS AND DEFINED DEUI_BUILD_TESTS)

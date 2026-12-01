@@ -28,6 +28,11 @@ ctest --test-dir build --output-on-failure
 | `build\weft_task_queue.exe` | 搜索与选择任务，通过表单异步保存到内存。 |
 | `build\weft_signal_studio.exe` | 使用滑块、开关和预设实时改变合成波形。 |
 | `build\weft_backend_switch.exe` | 用同一界面体验 Direct2D 和 GDI+，通过启动参数选择。 |
+| `build\weft_color_lab.exe` | 选择和调整调色板，实时预览并复制十六进制色值。[源码](../examples/color_lab/main.cpp) |
+| `build\weft_weekend_atlas.exe` | 切换里斯本步行路线，查看途经地点、步行距离和耗时。[源码](../examples/weekend_atlas/main.cpp) |
+| `build\weft_sunroom_planner.exe` | 查看每周日程，切换日期并勾选任务。[源码](../examples/sunroom_planner/main.cpp) |
+
+[查看示例截图](../README.md#demo-gallery)。Weekend Atlas 的照片会在构建时复制到可执行文件旁的 `weft_weekend_atlas_assets/`，移动 Demo 时请一并带上。
 
 ### 构建单文件发布示例
 

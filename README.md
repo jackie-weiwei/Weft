@@ -8,6 +8,17 @@ Direct2D is the default.
 
 ## Demo gallery
 
+[Weekend Atlas](examples/weekend_atlas/main.cpp) demonstrates a Lisbon route guide. Switch routes to inspect the stops, duration, and walking distance.
+
+![Weekend Atlas with a yellow Lisbon tram, an ultramarine guide, and a route selector](docs/screenshots/weekend-atlas.png)
+
+| [Color Lab](examples/color_lab/main.cpp) | [Sunroom Planner](examples/sunroom_planner/main.cpp) |
+| --- | --- |
+| ![Color Lab with a bold cobalt preview and selectable color swatches](docs/screenshots/color-lab.png) | ![Sunroom Planner with colorful weekday cards and a checklist](docs/screenshots/sunroom-planner.png) |
+| Pick a palette, adjust it in the live preview, and copy a swatch as hex. | Pick a day, inspect its agenda, and mark tasks complete. |
+
+### More demos
+
 ![Weft operations dashboard running on Direct2D](docs/screenshots/dashboard.png)
 
 [Operations Dashboard](examples/dashboard/main.cpp) shows service metrics and a time-range chart drawn with `CustomPaint`.
@@ -91,7 +102,12 @@ ctest --test-dir build --output-on-failure
 .\build\weft_dashboard.exe
 .\build\weft_task_queue.exe
 .\build\weft_signal_studio.exe
+.\build\weft_color_lab.exe
+.\build\weft_weekend_atlas.exe
+.\build\weft_sunroom_planner.exe
 ```
+
+CMake stages the generated Weekend Atlas photo in the `weft_weekend_atlas_assets/` directory next to the executable. Keep that directory with the demo if you move it.
 
 ## Development roadmap
 
