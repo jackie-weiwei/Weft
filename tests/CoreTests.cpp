@@ -1,5 +1,6 @@
 #include "weft.h"
 
+#include <array>
 #include <cmath>
 #include <iostream>
 #include <memory>
@@ -25,7 +26,7 @@ static void expectNear(float actual, float expected, const char* message)
     }
 }
 
-class LayoutCanvas final : public Canvas
+class LayoutCanvas : public Canvas
 {
 public:
     void save() override {}
@@ -220,6 +221,71 @@ static void testFlexSpacing()
     expectNear(empty.width, 0.0f, "row should have no gap without children");
     const Size single = column.layoutChildren(constraints, canvas, {&lastElement}, offsets);
     expectNear(single.height, 25.0f, "column should have no gap with one child");
+    ++testCount;
+}
+
+class TitleBarCanvas final : public LayoutCanvas
+{
+public:
+    void save() override { m_savedOffsets.push_back(m_offset); }
+    void restore() override
+    {
+        m_offset = m_savedOffsets.back();
+        m_savedOffsets.pop_back();
+    }
+    void translate(float x, float y) override
+    {
+        m_offset.x += x;
+        m_offset.y += y;
+    }
+    Size measureText(const std::string& text, float fontSize, const std::string&) override
+    {
+        return { static_cast<float>(text.size()) * fontSize * 0.5f, fontSize };
+    }
+    void fillRoundedRect(const Rect& rect, float, const Paint&) override
+    {
+        fills.push_back({rect.x + m_offset.x, rect.y + m_offset.y, rect.width, rect.height});
+    }
+
+    std::vector<Rect> fills;
+
+private:
+    Point m_offset {};
+    std::vector<Point> m_savedOffsets;
+};
+
+static void testTitleBarKeepsCaptionControlsInsideBorder()
+{
+    constexpr float height = 42.0f;
+    constexpr float border = 1.0f;
+    for (const float width : {320.0f, 104.0f})
+    {
+        TitleBar titleBar({.title = "A deliberately long title that cannot fit beside the caption controls"});
+        std::array<unsigned, 3> calls {};
+        Element root(&titleBar, {}, {
+            .minimize = [&] { ++calls[0]; },
+            .toggleMaximizeRestore = [&] { ++calls[1]; },
+            .close = [&] { ++calls[2]; },
+        });
+        TitleBarCanvas canvas;
+        root.layout(BoxConstraints::tight({width, height}), canvas);
+        root.paint(canvas);
+        expectNear(root.size().height, height, "The caption border should stay within the existing title bar height");
+        expect(canvas.fills.size() == 4, "The title bar background and all three caption buttons should be drawn");
+
+        for (std::size_t index = 0; index < calls.size(); ++index)
+        {
+            const Rect& fill = canvas.fills[index + 1];
+            expect(fill.width > 0.0f && fill.height > 0.0f &&
+                fill.x >= border && fill.y >= border &&
+                fill.x + fill.width <= width - border && fill.y + fill.height <= height - border,
+                "Caption button fills must not cover any title bar border");
+            const Point center {fill.x + fill.width * 0.5f, fill.y + fill.height * 0.5f};
+            root.dispatchPointerEvent({PointerEventType::Down, center});
+            root.dispatchPointerEvent({PointerEventType::Up, center});
+        }
+        expect(calls == std::array<unsigned, 3> {1, 1, 1}, "Each caption button should still invoke its own action");
+    }
     ++testCount;
 }
 
@@ -432,6 +498,7 @@ int main()
         testWidgetObjectOwnership();
         testStyleHelpers();
         testFlexSpacing();
+        testTitleBarKeepsCaptionControlsInsideBorder();
         testFixedExtentList();
         testListItems();
         testStringListKeyReconciliation();

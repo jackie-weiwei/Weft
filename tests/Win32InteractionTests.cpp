@@ -416,6 +416,7 @@ private:
         expect(nativeWindow && GetWindowThreadProcessId(nativeWindow, &processId) == GetCurrentThreadId() &&
             processId == GetCurrentProcessId(), "The callback should run on its native window's UI thread");
         expect(m_page.paintedWithDirect2D, "The page should have painted through Direct2D");
+        exerciseNativeFrame(nativeWindow);
 
         SendMessageW(nativeWindow, WM_KEYDOWN, VK_TAB, 0);
         SendMessageW(nativeWindow, WM_KEYDOWN, VK_END, 0);
@@ -451,6 +452,50 @@ private:
         UpdateWindow(nativeWindow);
         exerciseRenderRecovery(nativeWindow);
         exerciseSaveEditor(nativeWindow);
+    }
+
+    static void exerciseNativeFrame(HWND nativeWindow)
+    {
+        expect((GetWindowLongPtrW(nativeWindow, GWL_STYLE) & WS_THICKFRAME) != 0,
+            "The native window should retain a resizable frame for the compositor");
+
+        RECT windowBounds {}, clientBounds {};
+        expect(GetWindowRect(nativeWindow, &windowBounds) && GetClientRect(nativeWindow, &clientBounds),
+            "The restored native window and client bounds should be measurable");
+        const auto dpi = static_cast<int>(GetDpiForWindow(nativeWindow));
+        const auto width = windowBounds.right - windowBounds.left;
+        const auto height = windowBounds.bottom - windowBounds.top;
+        expect(width == MulDiv(480, dpi, USER_DEFAULT_SCREEN_DPI) &&
+            height == MulDiv(320, dpi, USER_DEFAULT_SCREEN_DPI) &&
+            clientBounds.right == width && clientBounds.bottom == height,
+            "The custom window client should fill the requested size with its native frame enabled");
+
+        const LPARAM leftEdge = MAKELPARAM(windowBounds.left + 1, windowBounds.top + height / 2);
+        expect(SendMessageW(nativeWindow, WM_NCHITTEST, 0, leftEdge) == HTLEFT,
+            "The restored window should keep its resize hit target");
+
+        ShowWindow(nativeWindow, SW_MAXIMIZE);
+        expect(IsZoomed(nativeWindow), "The native window should maximize normally");
+
+        const HMONITOR monitor = MonitorFromWindow(nativeWindow, MONITOR_DEFAULTTONEAREST);
+        MONITORINFO monitorInfo {};
+        monitorInfo.cbSize = sizeof(monitorInfo);
+        POINT clientOrigin {};
+        expect(GetMonitorInfoW(monitor, &monitorInfo) &&
+                GetClientRect(nativeWindow, &clientBounds) &&
+                ClientToScreen(nativeWindow, &clientOrigin),
+            "The maximized client and monitor work area should be measurable");
+        const RECT& work = monitorInfo.rcWork;
+        expect(clientOrigin.x == work.left && clientOrigin.y == work.top &&
+                clientBounds.right == work.right - work.left &&
+                clientBounds.bottom == work.bottom - work.top,
+            "The maximized client should fit the work area inside the native resize frame");
+
+        ShowWindow(nativeWindow, SW_RESTORE);
+        RECT restored {};
+        expect(!IsZoomed(nativeWindow) && GetWindowRect(nativeWindow, &restored) &&
+                EqualRect(&restored, &windowBounds),
+            "Restoring the native window should return it to its initial bounds");
     }
 
     void exerciseSaveEditor(HWND nativeWindow)

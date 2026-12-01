@@ -16,7 +16,7 @@ if(WIN32 AND MSVC)
     add_library(DeUI::Win32 ALIAS weft_win32)
     add_library(deui_win32 ALIAS weft_win32)
     target_link_libraries(weft_win32 INTERFACE
-        Weft::Core d2d1 dwrite gdiplus imm32 ole32 windowscodecs)
+        Weft::Core d2d1 dwrite dwmapi gdiplus imm32 ole32 windowscodecs)
     target_compile_options(weft_win32 INTERFACE /utf-8)
 endif()
 

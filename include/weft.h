@@ -17094,61 +17094,49 @@ inline TitleBar::TitleBar(std::string title)
 
 inline WidgetObject TitleBar::build(BuildContext&)
 {
-    return Row(
-        Padding(
-            EdgeInsets::symmetric(14.0f, 0.0f),
-            Text(
-                m_title,
-                TextStyle { rgb(36, 41, 47), 15.0f })),
-        Spacer(),
-        Button(
-            [] {
-                return Icon(
-                    IconKind::Minimize,
-                    15.0f,
-                    rgb(36, 41, 47),
-                    1.7f);
+    const Color foreground = rgb(36, 41, 47);
+    const Color closeForeground = rgb(196, 43, 43);
+    const ButtonStyle buttonStyle = titleBarButtonStyle(
+        rgb(245, 247, 250),
+        rgb(229, 232, 236),
+        rgb(213, 218, 224),
+        foreground);
+    const ButtonStyle closeStyle = titleBarButtonStyle(
+        rgb(245, 247, 250),
+        rgb(255, 232, 232),
+        rgb(255, 210, 210),
+        closeForeground);
+
+    auto buttons = Row(
+        Expanded(Button(
+            [foreground] {
+                return Icon(IconKind::Minimize, 15.0f, foreground, 1.7f);
             },
-            [this] {
-                minimizeWindow();
+            [this] { minimizeWindow(); },
+            buttonStyle)),
+        Expanded(Button(
+            [foreground] {
+                return Icon(IconKind::Maximize, 14.0f, foreground, 1.5f);
             },
-            titleBarButtonStyle(
-                rgb(245, 247, 250),
-                rgb(229, 232, 236),
-                rgb(213, 218, 224),
-                rgb(36, 41, 47))),
-        Button(
-            [] {
-                return Icon(
-                    IconKind::Maximize,
-                    14.0f,
-                    rgb(36, 41, 47),
-                    1.5f);
+            [this] { toggleMaximizeRestoreWindow(); },
+            buttonStyle)),
+        Expanded(Button(
+            [closeForeground] {
+                return Icon(IconKind::Close, 14.0f, closeForeground, 1.8f);
             },
-            [this] {
-                toggleMaximizeRestoreWindow();
-            },
-            titleBarButtonStyle(
-                rgb(245, 247, 250),
-                rgb(229, 232, 236),
-                rgb(213, 218, 224),
-                rgb(36, 41, 47))),
-        Button(
-            [] {
-                return Icon(
-                    IconKind::Close,
-                    14.0f,
-                    rgb(196, 43, 43),
-                    1.8f);
-            },
-            [this] {
-                closeWindow();
-            },
-            titleBarButtonStyle(
-                rgb(245, 247, 250),
-                rgb(255, 232, 232),
-                rgb(255, 210, 210),
-                rgb(196, 43, 43))));
+            [this] { closeWindow(); },
+            closeStyle)));
+
+    return Padding(
+        EdgeInsets::all(m_decoration.border.side.width),
+        Row(
+            Expanded(Padding(
+                EdgeInsets::symmetric(14.0f, 0.0f),
+                Text(m_title, TextStyle { foreground, 15.0f }))),
+            Container({
+                .width = buttonStyle.width * 2.0f + closeStyle.width,
+                .child = std::move(buttons),
+            })));
 }
 
 inline std::unique_ptr<RenderObject> TitleBar::createRenderObject() const
@@ -17162,7 +17150,7 @@ inline BoxConstraints TitleBar::childConstraints(
     const float width = isUnbounded(constraints.maxWidth)
         ? constraints.minWidth
         : constraints.maxWidth;
-    return BoxConstraints::tight({ width, m_height });
+    return BoxConstraints::tight(constraints.constrain({ width, m_height }));
 }
 
 inline Size TitleBar::layoutSize(

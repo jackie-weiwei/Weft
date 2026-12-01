@@ -12,6 +12,7 @@
 #include <windows.h>
 #include <windowsx.h>
 #include <imm.h>
+#include <dwmapi.h>
 
 #include <cmath>
 #include <cstring>
@@ -19,6 +20,7 @@
 #include <system_error>
 
 #pragma comment(lib, "imm32.lib")
+#pragma comment(lib, "dwmapi.lib")
 
 // ---- Platform\Win32\Win32Application.h ----
 
@@ -86,6 +88,7 @@ public:
 
 private:
     void create();
+    void updateDwmFrame() noexcept;
     void paint();
     void startRenderRetryTimer() noexcept;
     void stopRenderRetryTimer() noexcept;
@@ -827,11 +830,7 @@ inline LRESULT CALLBACK Win32Window::staticWindowProc(
 
 inline void Win32Window::create()
 {
-    constexpr DWORD windowStyle =
-        WS_POPUP |
-        WS_SYSMENU |
-        WS_MINIMIZEBOX |
-        WS_MAXIMIZEBOX;
+    constexpr DWORD windowStyle = WS_OVERLAPPEDWINDOW & ~WS_CAPTION;
 
     const std::wstring title = win32Utf8ToWideString(m_title);
     m_dpi = systemDpi();
@@ -864,6 +863,8 @@ inline void Win32Window::create()
         m_dpi = systemDpi();
     }
 
+    updateDwmFrame();
+
     try
     {
         SetWindowPos(
@@ -887,6 +888,14 @@ inline void Win32Window::create()
         close();
         throw;
     }
+}
+
+inline void Win32Window::updateDwmFrame() noexcept
+{
+    // Keep the frame composition needed for the native shadow while using
+    // the entire window as the client area for custom chrome.
+    const MARGINS margins { 0, 0, 0, 1 };
+    DwmExtendFrameIntoClientArea(m_handle, &margins);
 }
 
 inline void Win32Window::paint()
@@ -1415,13 +1424,32 @@ inline LRESULT Win32Window::handleMessage(UINT message, WPARAM wParam, LPARAM lP
         return 0;
 
     case WM_NCCALCSIZE:
-        return 0;
-
-    case WM_NCPAINT:
+        // Keep the custom client geometry, leaving WM_NCPAINT to the system
+        // so that DWM can still draw the window shadow.
+        if (IsZoomed(m_handle))
+        {
+            // A maximized resizable HWND extends beyond the monitor work area.
+            // Keep its invisible resize frame outside the custom client surface.
+            RECT& client = wParam
+                ? reinterpret_cast<NCCALCSIZE_PARAMS*>(lParam)->rgrc[0]
+                : *reinterpret_cast<RECT*>(lParam);
+            const HMONITOR monitor = MonitorFromRect(&client, MONITOR_DEFAULTTONEAREST);
+            MONITORINFO info {};
+            info.cbSize = sizeof(info);
+            RECT workClient {};
+            if (GetMonitorInfoW(monitor, &info) && IntersectRect(&workClient, &client, &info.rcWork))
+            {
+                client = workClient;
+            }
+        }
         return 0;
 
     case WM_NCACTIVATE:
-        return TRUE;
+        return DefWindowProcW(m_handle, message, wParam, IsIconic(m_handle) ? lParam : -1);
+
+    case WM_DWMCOMPOSITIONCHANGED:
+        updateDwmFrame();
+        return 0;
 
     case WM_NCHITTEST:
         return hitTest({
