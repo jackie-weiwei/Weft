@@ -98,6 +98,64 @@ int main()
 
 `context.state<T>()` 在组件重建时保存状态。`bind()` 自动把输入框的值写回字段并请求重建。按钮需要同时更改多个字段时，把这次更新放进 `setState()`。
 
+## 文字字重
+
+在 `TextStyle` 里设置 `.fontWeight = FontWeight::Bold` 即可加粗，也可直接在 `Text` 的具名选项中使用 `fontWeight`。默认字重为 `FontWeight::Normal`。Windows 上的 Direct2D 和 GDI+ 会用同一字重测量和绘制文字。
+
+```cpp
+auto heading = Text({
+    .value = "设备列表",
+    .style = TextStyle{.fontSize = 22.0f, .fontWeight = FontWeight::Bold},
+});
+auto label = Text({.value = "运行中", .fontWeight = FontWeight::Bold});
+```
+
+## 渐变、标题栏和窗口图标
+
+给 `BoxDecoration` 设置 `gradient`，就能为容器、按钮等使用装饰的组件添加线性渐变。色标位置取 0 到 1，按位置严格递增，方向默认从左到右。`start` 和 `end` 相对绘制区域归一化，例如 `{0, 0}` 到 `{1, 1}` 是左上到右下。Direct2D 和 GDI+ 都支持多色标、透明度和圆角。
+
+```cpp
+auto banner = Container({
+    .decoration = {
+        .borderRadius = 12.0f,
+        .gradient = LinearGradient{.stops = {
+            {0.0f, rgb(232, 250, 242)},
+            {0.5f, rgb(181, 232, 213)},
+            {1.0f, rgb(116, 201, 171)},
+        }},
+    },
+    .padding = EdgeInsets::all(16.0f),
+    .child = Text({.value = "Service overview"}),
+});
+```
+
+`CustomPaint` 中也可以用 `canvas.fillLinearGradient(rect, gradient, radius)`。标题栏的 `leading` 和 `trailing` 接收返回组件的构建函数，分别位于标题前和系统窗口按钮前。普通组件可交互，点击按钮会执行按钮自己的回调。用 `captionIconSize` 和 `captionIconStrokeWidth` 可以统一调整三个系统按钮的图标尺寸和线条粗细，单位为 DIP。
+
+```cpp
+auto titleBar = TitleBar({
+    .title = "My App",
+    .leading = [] { return Text({.value = "◆"}); },
+    .trailing = [] {
+        return Button({
+            .label = "Help",
+            .onTap = [] { /* Open help. */ },
+            .style = ButtonStyle{.width = 68.0f, .height = 30.0f},
+        });
+    },
+    .captionIconSize = 19.0f,
+    .captionIconStrokeWidth = 1.5f,
+});
+```
+
+把 ICO 放入可执行文件的 `.rc` 资源，再通过 `Win32AppOptions::icon` 指定资源 ID。可以为小图标指定不同的 ID，省略时共用主图标资源。Weft 会在窗口显示前安装图标，并在 DPI 变化时重新选择合适的尺寸。
+
+```cpp
+Win32App app({
+    .window = {.title = "My App"},
+    .icon = {.resourceId = IDI_MY_APP, .smallResourceId = IDI_MY_APP_SMALL},
+});
+```
+
 ## 选择 Direct2D 或 GDI+
 
 两种后端都通过 `Weft::Win32` 使用。创建 `Win32App` 时，给 `Win32AppOptions::backend` 指定 `Win32RenderBackend::GdiPlus` 即可使用 GDI+。

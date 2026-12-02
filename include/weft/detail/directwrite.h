@@ -111,7 +111,8 @@ public:
     [[nodiscard]] Microsoft::WRL::ComPtr<IDWriteTextLayout> createLayout(
         const std::string& text,
         float fontSize,
-        const std::string& family) const;
+        const std::string& family,
+        FontWeight fontWeight = FontWeight::Normal) const;
 
     [[nodiscard]] std::size_t revision() const noexcept { return m_revision; }
 
@@ -120,10 +121,12 @@ private:
     {
         std::string family;
         float size;
+        FontWeight weight;
         Microsoft::WRL::ComPtr<IDWriteTextFormat> format;
     };
 
-    [[nodiscard]] IDWriteTextFormat* formatFor(float fontSize, const std::string& family) const;
+    [[nodiscard]] IDWriteTextFormat* formatFor(
+        float fontSize, const std::string& family, FontWeight fontWeight) const;
 
     Microsoft::WRL::ComPtr<IDWriteFactory> m_factory;
     Microsoft::WRL::ComPtr<IDWriteFontCollection> m_systemFonts;
@@ -221,11 +224,12 @@ inline bool DWriteFontRegistry::hasFamily(const std::string& family) const noexc
     }
 }
 
-inline IDWriteTextFormat* DWriteFontRegistry::formatFor(float fontSize, const std::string& family) const
+inline IDWriteTextFormat* DWriteFontRegistry::formatFor(
+    float fontSize, const std::string& family, FontWeight fontWeight) const
 {
     for (const FormatEntry& entry : m_formats)
     {
-        if (entry.size == fontSize && entry.family == family)
+        if (entry.size == fontSize && entry.family == family && entry.weight == fontWeight)
         {
             return entry.format.Get();
         }
@@ -246,7 +250,7 @@ inline IDWriteTextFormat* DWriteFontRegistry::formatFor(float fontSize, const st
     if (FAILED(m_factory->CreateTextFormat(
             name.c_str(),
             collection,
-            DWRITE_FONT_WEIGHT_NORMAL,
+            fontWeight == FontWeight::Bold ? DWRITE_FONT_WEIGHT_BOLD : DWRITE_FONT_WEIGHT_NORMAL,
             DWRITE_FONT_STYLE_NORMAL,
             DWRITE_FONT_STRETCH_NORMAL,
             fontSize,
@@ -262,14 +266,15 @@ inline IDWriteTextFormat* DWriteFontRegistry::formatFor(float fontSize, const st
     {
         m_formats.erase(m_formats.begin());
     }
-    m_formats.push_back({family, fontSize, std::move(format)});
+    m_formats.push_back({family, fontSize, fontWeight, std::move(format)});
     return m_formats.back().format.Get();
 }
 
 inline Microsoft::WRL::ComPtr<IDWriteTextLayout> DWriteFontRegistry::createLayout(
     const std::string& text,
     float fontSize,
-    const std::string& family) const
+    const std::string& family,
+    FontWeight fontWeight) const
 {
     if (!std::isfinite(fontSize) || fontSize <= 0.0f)
     {
@@ -282,7 +287,7 @@ inline Microsoft::WRL::ComPtr<IDWriteTextLayout> DWriteFontRegistry::createLayou
         return {};
     }
 
-    IDWriteTextFormat* format = formatFor(fontSize, family);
+    IDWriteTextFormat* format = formatFor(fontSize, family, fontWeight);
     Microsoft::WRL::ComPtr<IDWriteTextLayout> layout;
     constexpr float unbounded = (std::numeric_limits<float>::max)();
     if (format == nullptr || FAILED(m_factory->CreateTextLayout(

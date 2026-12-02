@@ -28,6 +28,7 @@ struct Win32AppOptions
 {
     WindowOptions window { .title = "Weft" };
     Win32RenderBackend backend { Win32RenderBackend::Direct2D };
+    Win32IconOptions icon {};
 };
 
 class Win32App : public Application
@@ -38,7 +39,8 @@ public:
               std::move(options.window.title),
               options.window.width,
               options.window.height,
-              createWin32RenderBackend(options.backend))
+              createWin32RenderBackend(options.backend),
+              [icon = options.icon] { return std::make_unique<Win32Application>(icon); })
     {
         setWindowState(options.window.state);
     }

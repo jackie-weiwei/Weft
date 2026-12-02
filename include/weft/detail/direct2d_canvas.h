@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <list>
 #include <utility>
 #include <vector>
@@ -64,6 +65,7 @@ public:
 
     void clear(const Color& color) override;
     void fillRect(const Rect& rect, const Paint& paint) override;
+    void fillLinearGradient(const Rect& rect, const LinearGradient& gradient, float radius = 0.0f) override;
     void drawRect(const Rect& rect, const Paint& paint) override;
     void drawLine(const Point& start, const Point& end, const Paint& paint) override;
     void fillPath(const Path& path, const Paint& paint) override;
@@ -77,8 +79,12 @@ public:
 
     void drawText(const std::string& text, const Point& point, const Paint& paint,
         float fontSize, const std::string& fontFamily = {}) override;
+    void drawText(const std::string& text, const Point& point, const Paint& paint,
+        float fontSize, const std::string& fontFamily, FontWeight fontWeight) override;
     [[nodiscard]] Size measureText(const std::string& text, float fontSize,
         const std::string& fontFamily = {}) override;
+    [[nodiscard]] Size measureText(const std::string& text, float fontSize,
+        const std::string& fontFamily, FontWeight fontWeight) override;
     [[nodiscard]] bool hasFontFamily(const std::string& family) const noexcept override;
 
     bool drawCachedLayer(const void* key, const Size& size) override;
@@ -113,6 +119,7 @@ private:
         std::string text;
         std::string family;
         float fontSize {};
+        FontWeight fontWeight { FontWeight::Normal };
         Microsoft::WRL::ComPtr<IDWriteTextLayout> layout;
     };
 
@@ -143,7 +150,7 @@ private:
     [[nodiscard]] Microsoft::WRL::ComPtr<ID2D1PathGeometry> geometry(const Path& path);
     [[nodiscard]] Image imageForPath(const std::string& path);
     [[nodiscard]] Microsoft::WRL::ComPtr<IDWriteTextLayout> layoutFor(
-        const std::string& text, float fontSize, const std::string& family);
+        const std::string& text, float fontSize, const std::string& family, FontWeight fontWeight);
     [[nodiscard]] LayerFrame closeLayerFrame() noexcept;
 
     const DWriteFontRegistry& m_fonts;
@@ -333,6 +340,60 @@ inline void Direct2DCanvas::fillRect(const Rect& rect, const Paint& paint)
     if (auto* nativeBrush = brush(paint.color))
     {
         m_target->FillRectangle(deuiDirect2DDetail::toRect(rect), nativeBrush);
+    }
+}
+
+inline void Direct2DCanvas::fillLinearGradient(
+    const Rect& rect, const LinearGradient& gradient, float radius)
+{
+    if (!m_target || rect.empty() || !detail::validGradientStops(gradient))
+    {
+        return;
+    }
+
+    const Point start = detail::gradientPoint(rect, gradient.start);
+    const Point end = detail::gradientPoint(rect, gradient.end);
+    if (gradient.stops.size() == 1 || !detail::validGradientAxis(start, end) ||
+        gradient.stops.size() > (std::numeric_limits<UINT32>::max)())
+    {
+        fillRoundedRect(rect, radius, { gradient.stops.front().color });
+        return;
+    }
+
+    using namespace deuiDirect2DDetail;
+    std::vector<D2D1_GRADIENT_STOP> stops;
+    stops.reserve(gradient.stops.size());
+    for (const auto& stop : gradient.stops)
+    {
+        stops.push_back({ stop.position, toColor(stop.color) });
+    }
+
+    Microsoft::WRL::ComPtr<ID2D1GradientStopCollection> collection;
+    Microsoft::WRL::ComPtr<ID2D1LinearGradientBrush> gradientBrush;
+    HRESULT result = m_target->CreateGradientStopCollection(stops.data(), static_cast<UINT32>(stops.size()),
+        D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP, collection.GetAddressOf());
+    if (SUCCEEDED(result))
+    {
+        result = m_target->CreateLinearGradientBrush(
+            D2D1::LinearGradientBrushProperties(toPoint(start), toPoint(end)),
+            collection.Get(), gradientBrush.GetAddressOf());
+    }
+    if (FAILED(result))
+    {
+        if (SUCCEEDED(m_frameResult))
+        {
+            m_frameResult = result;
+        }
+        return;
+    }
+
+    if (radius > 0.0f)
+    {
+        m_target->FillRoundedRectangle(toRoundedRect(rect, radius), gradientBrush.Get());
+    }
+    else
+    {
+        m_target->FillRectangle(toRect(rect), gradientBrush.Get());
     }
 }
 
@@ -608,7 +669,7 @@ inline void Direct2DCanvas::drawImage(const std::string& path, const Rect& sourc
 }
 
 inline Microsoft::WRL::ComPtr<IDWriteTextLayout> Direct2DCanvas::layoutFor(
-    const std::string& text, float fontSize, const std::string& family)
+    const std::string& text, float fontSize, const std::string& family, FontWeight fontWeight)
 {
     if (text.empty() || fontSize <= 0.0f || !std::isfinite(fontSize))
     {
@@ -617,11 +678,12 @@ inline Microsoft::WRL::ComPtr<IDWriteTextLayout> Direct2DCanvas::layoutFor(
     constexpr std::size_t maximumCachedTextLength = 256;
     if (text.size() > maximumCachedTextLength)
     {
-        return m_fonts.createLayout(text, fontSize, family);
+        return m_fonts.createLayout(text, fontSize, family, fontWeight);
     }
     const auto found = std::find_if(m_textLayouts.begin(), m_textLayouts.end(),
-        [&text, &family, fontSize](const TextLayout& entry) {
-            return entry.text == text && entry.family == family && entry.fontSize == fontSize;
+        [&text, &family, fontSize, fontWeight](const TextLayout& entry) {
+            return entry.text == text && entry.family == family &&
+                entry.fontSize == fontSize && entry.fontWeight == fontWeight;
         });
     if (found != m_textLayouts.end())
     {
@@ -629,7 +691,7 @@ inline Microsoft::WRL::ComPtr<IDWriteTextLayout> Direct2DCanvas::layoutFor(
         return m_textLayouts.front().layout;
     }
 
-    auto layout = m_fonts.createLayout(text, fontSize, family);
+    auto layout = m_fonts.createLayout(text, fontSize, family, fontWeight);
     if (layout)
     {
         constexpr std::size_t maxTextLayouts = 256;
@@ -637,7 +699,7 @@ inline Microsoft::WRL::ComPtr<IDWriteTextLayout> Direct2DCanvas::layoutFor(
         {
             m_textLayouts.pop_back();
         }
-        m_textLayouts.push_front({ text, family, fontSize, layout });
+        m_textLayouts.push_front({ text, family, fontSize, fontWeight, layout });
     }
     return layout;
 }
@@ -645,11 +707,17 @@ inline Microsoft::WRL::ComPtr<IDWriteTextLayout> Direct2DCanvas::layoutFor(
 inline void Direct2DCanvas::drawText(const std::string& text, const Point& point,
     const Paint& paint, float fontSize, const std::string& fontFamily)
 {
+    drawText(text, point, paint, fontSize, fontFamily, FontWeight::Normal);
+}
+
+inline void Direct2DCanvas::drawText(const std::string& text, const Point& point,
+    const Paint& paint, float fontSize, const std::string& fontFamily, FontWeight fontWeight)
+{
     if (!m_target || paint.color.alpha == 0)
     {
         return;
     }
-    const auto layout = layoutFor(text, fontSize, fontFamily);
+    const auto layout = layoutFor(text, fontSize, fontFamily, fontWeight);
     if (auto* nativeBrush = layout ? brush(paint.color) : nullptr)
     {
         m_target->DrawTextLayout(deuiDirect2DDetail::toPoint(point), layout.Get(), nativeBrush,
@@ -660,7 +728,13 @@ inline void Direct2DCanvas::drawText(const std::string& text, const Point& point
 inline Size Direct2DCanvas::measureText(const std::string& text, float fontSize,
     const std::string& fontFamily)
 {
-    const auto layout = layoutFor(text, fontSize, fontFamily);
+    return measureText(text, fontSize, fontFamily, FontWeight::Normal);
+}
+
+inline Size Direct2DCanvas::measureText(const std::string& text, float fontSize,
+    const std::string& fontFamily, FontWeight fontWeight)
+{
+    const auto layout = layoutFor(text, fontSize, fontFamily, fontWeight);
     DWRITE_TEXT_METRICS metrics {};
     if (!layout || FAILED(layout->GetMetrics(&metrics)))
     {

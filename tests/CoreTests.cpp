@@ -188,6 +188,110 @@ static void testStyleHelpers()
     ++testCount;
 }
 
+class TextWeightCanvas final : public LayoutCanvas
+{
+public:
+    void drawText(const std::string&, const Point&, const Paint&, float,
+        const std::string&, FontWeight weight) override
+    {
+        drawnWeights.push_back(weight);
+    }
+
+    Size measureText(const std::string& text, float, const std::string&,
+        FontWeight weight) override
+    {
+        const bool bold = weight == FontWeight::Bold;
+        return {static_cast<float>(text.size()) * (bold ? 8.0f : 5.0f),
+            bold ? 14.0f : 10.0f};
+    }
+
+    std::vector<FontWeight> drawnWeights;
+};
+
+static void testTextWeightChangesLayoutAndPaint()
+{
+    TextWeightCanvas canvas;
+    const auto constraints = BoxConstraints::loose({12.0f, 50.0f});
+    const Text regular(TextOptions {.value = "WW"});
+    auto render = regular.createRenderObject();
+    render->layout(constraints, canvas);
+    render->paint(canvas);
+    expectNear(render->size().width, 10.0f, "regular text should fit on one line");
+    expectNear(render->size().height, 10.0f, "regular text should use its line height");
+    expect(canvas.drawnWeights == std::vector {FontWeight::Normal},
+        "regular text should be painted with normal weight");
+
+    const Text bold(TextOptions {
+        .value = "WW",
+        .style = TextStyle {.fontWeight = FontWeight::Bold},
+    });
+    expect(bold.updateRenderObject(*render) && render->needsLayout(),
+        "changing only the weight should invalidate existing text layout");
+    canvas.drawnWeights.clear();
+    render->layout(constraints, canvas);
+    render->paint(canvas);
+    expectNear(render->size().width, 8.0f, "bold glyph advances should cause wrapping");
+    expectNear(render->size().height, 28.0f, "wrapped bold text should use the new line height");
+    expect(canvas.drawnWeights == std::vector {FontWeight::Bold, FontWeight::Bold},
+        "both wrapped lines should be painted with bold weight");
+
+    const Text shortcut(TextOptions {.value = "WW", .fontWeight = FontWeight::Bold});
+    expect(shortcut.updateRenderObject(*render) && !render->needsLayout(),
+        "the TextOptions weight should match the same explicit style");
+    const Text explicitRegular(TextOptions {
+        .value = "WW", .style = TextStyle {}, .fontWeight = FontWeight::Bold,
+    });
+    expect(explicitRegular.updateRenderObject(*render) && render->needsLayout(),
+        "an explicit style should take precedence over the TextOptions weight");
+    render->layout(constraints, canvas);
+    expectNear(render->size().height, 10.0f, "restoring normal weight should restore the layout");
+    ++testCount;
+}
+
+static void testWeightedTextForwardsToLegacyCanvas()
+{
+    class LegacyTextCanvas final : public LayoutCanvas
+    {
+    public:
+        void drawText(const std::string&, const Point&, const Paint&, float,
+            const std::string&) override { ++drawCalls; }
+        Size measureText(const std::string&, float, const std::string&) override
+        {
+            return {24.0f, 12.0f};
+        }
+
+        unsigned drawCalls {};
+    } legacy;
+    Canvas& canvas = legacy;
+    const Size measured = canvas.measureText("Title", 18.0f, {}, FontWeight::Bold);
+    expectNear(measured.width, 24.0f, "weighted measurement should forward to a legacy canvas");
+    canvas.drawText("Title", {}, {Colors::black}, 18.0f, {}, FontWeight::Bold);
+    expect(legacy.drawCalls == 1, "weighted painting should forward to a legacy canvas");
+    ++testCount;
+}
+
+static void testMenuControlsUseLabelWeights()
+{
+    const TextStyle bold {.fontWeight = FontWeight::Bold};
+    const auto controls = Children(
+        Select({.items = {{.label = "Choice"}}, .style = SelectStyle{.textStyle = bold}}),
+        Select({.placeholder = "Choose", .style = SelectStyle{.placeholderTextStyle = bold}}),
+        Dropdown({.label = "Action", .style = DropdownStyle{.disabledTextStyle = bold}, .enabled = false}),
+        MenuList({.items = {{.label = "Menu item"}}, .selectedIndex = 0,
+            .style = MenuStyle{.selectedTextStyle = bold}}));
+
+    for (const auto& control : controls)
+    {
+        TextWeightCanvas canvas;
+        Element root(control.get());
+        root.layout(BoxConstraints::loose({300.0f, 260.0f}), canvas);
+        root.paint(canvas);
+        expect(canvas.drawnWeights == std::vector {FontWeight::Bold},
+            "Menu controls should forward the active text style when painting their labels");
+    }
+    ++testCount;
+}
+
 static void testFlexSpacing()
 {
     LayoutCanvas canvas;
@@ -247,7 +351,23 @@ public:
         fills.push_back({rect.x + m_offset.x, rect.y + m_offset.y, rect.width, rect.height});
     }
 
+    void drawLine(const Point& start, const Point& end, const Paint& paint) override
+    {
+        glyphStrokes.push_back({ paint.strokeWidth, std::fabs(end.x - start.x) });
+    }
+    void drawRect(const Rect& rect, const Paint& paint) override
+    {
+        glyphStrokes.push_back({ paint.strokeWidth, rect.width });
+    }
+
+    struct GlyphStroke
+    {
+        float weight;
+        float horizontalSpan;
+    };
+
     std::vector<Rect> fills;
+    std::vector<GlyphStroke> glyphStrokes;
 
 private:
     Point m_offset {};
@@ -286,6 +406,133 @@ static void testTitleBarKeepsCaptionControlsInsideBorder()
         }
         expect(calls == std::array<unsigned, 3> {1, 1, 1}, "Each caption button should still invoke its own action");
     }
+    ++testCount;
+}
+
+static void testTitleBarCaptionIconStyle()
+{
+    const auto checkGlyphs = [](TitleBarOptions options, const std::array<float, 4>& expectedWeights,
+        const std::array<float, 4>& expectedSizes) {
+        TitleBar titleBar(std::move(options));
+        Element root(&titleBar);
+        TitleBarCanvas canvas;
+        root.layout(BoxConstraints::tight({320.0f, 42.0f}), canvas);
+        root.paint(canvas);
+        expect(canvas.glyphStrokes.size() == expectedWeights.size(),
+            "The minimize line, maximize rectangle, and two close diagonals should be drawn");
+        for (std::size_t index = 0; index < expectedWeights.size(); ++index)
+        {
+            expectNear(canvas.glyphStrokes[index].weight, expectedWeights[index],
+                "Each caption glyph should use the configured stroke width");
+            expectNear(canvas.glyphStrokes[index].horizontalSpan, expectedSizes[index] * 0.56f,
+                "Each caption glyph should keep its configured size");
+        }
+    };
+
+    checkGlyphs({.title = "Default caption"}, {1.7f, 1.5f, 1.8f, 1.8f},
+        {15.0f, 14.0f, 14.0f, 14.0f});
+    checkGlyphs({.title = "Custom caption", .captionIconSize = 19.0f, .captionIconStrokeWidth = 1.5f},
+        {1.5f, 1.5f, 1.5f, 1.5f}, {19.0f, 19.0f, 19.0f, 19.0f});
+    ++testCount;
+}
+
+static void testTitleBarCustomSlotsRespondToClicks()
+{
+    unsigned leadingClicks {}, trailingClicks {}, drags {};
+    const auto control = [](const char* label, float width, unsigned& clicks) {
+        return Button({
+            .label = label,
+            .onTap = [&clicks] { ++clicks; },
+            .style = ButtonStyle {.width = width, .height = 28.0f},
+        });
+    };
+    TitleBar titleBar({
+        .title = "Custom caption",
+        .leading = [&] { return control("L", 32.0f, leadingClicks); },
+        .trailing = [&] { return control("Action", 64.0f, trailingClicks); },
+        .captionIconSize = 19.0f,
+    });
+    Element root(&titleBar, {}, {.beginMoveDrag = [&] { ++drags; }});
+    TitleBarCanvas canvas;
+    root.layout(BoxConstraints::tight({380.0f, 42.0f}), canvas);
+    root.paint(canvas);
+    const auto click = [&root](Point point) {
+        root.dispatchPointerEvent({PointerEventType::Down, point});
+        root.dispatchPointerEvent({PointerEventType::Up, point});
+    };
+    const auto findControl = [&canvas](float width) {
+        return std::ranges::find_if(canvas.fills, [width](const Rect& fill) {
+            return std::fabs(fill.width - width) <= 0.001f;
+        });
+    };
+    const auto leading = findControl(32.0f);
+    const auto trailing = findControl(64.0f);
+    expect(leading != canvas.fills.end() && trailing != canvas.fills.end(),
+        "Both custom caption slots should draw their controls");
+    expect(leading->x >= 1.0f && leading->x + leading->width < trailing->x &&
+        trailing->x + trailing->width <= 380.0f - 3.0f * 46.0f - 1.0f,
+        "Custom caption slots should leave the window controls docked at the right border");
+    click({leading->x + leading->width * 0.5f, leading->y + leading->height * 0.5f});
+    click({trailing->x + trailing->width * 0.5f, trailing->y + trailing->height * 0.5f});
+    expect(leadingClicks == 1 && trailingClicks == 1 && drags == 0,
+        "Slot buttons should receive clicks without starting a window drag");
+    click({150.0f, 21.0f});
+    expect(drags == 1, "The caption between custom slots should still move the window");
+    ++testCount;
+}
+
+class GradientCanvas final : public LayoutCanvas
+{
+public:
+    void fillRoundedRect(const Rect&, float, const Paint&) override { operations.push_back('B'); }
+    void fillPath(const Path&, const Paint&) override { operations.push_back('O'); }
+
+    void fillLinearGradient(const Rect& rect, const LinearGradient& gradient, float radius) override
+    {
+        operations.push_back('G');
+        area = rect;
+        stopCount = gradient.stops.size();
+        cornerRadius = radius;
+    }
+
+    std::string operations;
+    Rect area;
+    std::size_t stopCount {};
+    float cornerRadius {};
+};
+
+static void testDecorationPaintsRoundedGradient()
+{
+    const auto paintDecoration = [](const BoxDecoration& decoration) {
+        auto box = Container({.decoration = decoration});
+        Element root(&box);
+        GradientCanvas canvas;
+        root.layout(BoxConstraints::tight({140.0f, 42.0f}), canvas);
+        root.paint(canvas);
+        expectNear(canvas.area.width, canvas.stopCount > 0 ? 140.0f : 0.0f,
+            "The gradient should use the full decoration bounds");
+        return std::pair {canvas.operations, canvas.cornerRadius};
+    };
+    const BoxDecoration decoration {
+        .color = Colors::white,
+        .border = Border::all(Colors::black),
+        .borderRadius = 8.0f,
+        .gradient = LinearGradient{.stops = {
+            {0.0f, rgb(75, 150, 240)},
+            {0.5f, rgba(101, 186, 125, 128)},
+            {1.0f, rgb(255, 200, 80)},
+        }},
+    };
+    const auto [operations, radius] = paintDecoration(decoration);
+    expect(operations == "BGO", "Gradient should paint over the base color and under the border");
+    expectNear(radius, 8.0f, "Gradient should use the decoration's corner radius");
+    BoxDecoration invalid = decoration;
+    invalid.gradient->stops[1].position = 1.1f;
+    GradientCanvas fallback;
+    fallback.Canvas::fillLinearGradient({0.0f, 0.0f, 140.0f, 42.0f}, *invalid.gradient, 8.0f);
+    expect(fallback.operations.empty(), "The default Canvas must ignore invalid gradient stops");
+    fallback.Canvas::fillLinearGradient({0.0f, 0.0f, 140.0f, 42.0f}, *decoration.gradient, 8.0f);
+    expect(fallback.operations == "B", "The default Canvas should use a solid first-stop fallback");
     ++testCount;
 }
 
@@ -497,8 +744,14 @@ int main()
         testPathCommands();
         testWidgetObjectOwnership();
         testStyleHelpers();
+        testTextWeightChangesLayoutAndPaint();
+        testWeightedTextForwardsToLegacyCanvas();
+        testMenuControlsUseLabelWeights();
         testFlexSpacing();
         testTitleBarKeepsCaptionControlsInsideBorder();
+        testTitleBarCaptionIconStyle();
+        testTitleBarCustomSlotsRespondToClicks();
+        testDecorationPaintsRoundedGradient();
         testFixedExtentList();
         testListItems();
         testStringListKeyReconciliation();

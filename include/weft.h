@@ -503,16 +503,68 @@ struct Border
     }
 };
 
+struct GradientStop
+{
+    float position {};
+    Color color { Colors::transparent };
+};
+
+struct LinearGradient
+{
+    // Positions are in strictly increasing order from 0 to 1.
+    std::vector<GradientStop> stops;
+    // Points are relative to the painted bounds, where {1, 1} is bottom right.
+    Point start { 0.0f, 0.0f };
+    Point end { 1.0f, 0.0f };
+};
+
 struct BoxDecoration
 {
     Color color { Colors::transparent };
     Border border {};
     float borderRadius {};
+    // The gradient is painted over the solid color and inside the same shape.
+    std::optional<LinearGradient> gradient {};
 };
+
+namespace detail
+{
+[[nodiscard]] inline bool validGradientStops(const LinearGradient& gradient) noexcept
+{
+    float previous = -1.0f;
+    for (const auto& stop : gradient.stops)
+    {
+        if (!(stop.position >= 0.0f && stop.position <= 1.0f && stop.position > previous))
+        {
+            return false;
+        }
+        previous = stop.position;
+    }
+    return !gradient.stops.empty();
+}
+
+[[nodiscard]] inline Point gradientPoint(const Rect& rect, const Point& relative) noexcept
+{
+    return { rect.x + relative.x * rect.width, rect.y + relative.y * rect.height };
+}
+
+[[nodiscard]] inline bool validGradientAxis(const Point& start, const Point& end) noexcept
+{
+    return std::isfinite(start.x) && std::isfinite(start.y) &&
+        std::isfinite(end.x) && std::isfinite(end.y) &&
+        (start.x != end.x || start.y != end.y);
+}
+}
 
 // ---- Rendering\Canvas.h ----
 
 
+
+enum class FontWeight
+{
+    Normal = 400,
+    Bold = 700,
+};
 
 class Canvas
 {
@@ -533,6 +585,17 @@ public:
 
     virtual void clear(const Color& color) = 0;
     virtual void fillRect(const Rect& rect, const Paint& paint) = 0;
+    virtual void fillLinearGradient(
+        const Rect& rect,
+        const LinearGradient& gradient,
+        float radius = 0.0f)
+    {
+        // Backends without a gradient brush can still paint a solid fill.
+        if (!rect.empty() && detail::validGradientStops(gradient))
+        {
+            fillRoundedRect(rect, radius, { gradient.stops.front().color });
+        }
+    }
     virtual void drawRect(const Rect& rect, const Paint& paint) = 0;
     virtual void drawLine(
         const Point& start,
@@ -569,6 +632,24 @@ public:
         const std::string& text,
         float fontSize,
         const std::string& fontFamily = {}) = 0;
+    virtual void drawText(
+        const std::string& text,
+        const Point& point,
+        const Paint& paint,
+        float fontSize,
+        const std::string& fontFamily,
+        FontWeight)
+    {
+        drawText(text, point, paint, fontSize, fontFamily);
+    }
+    [[nodiscard]] virtual Size measureText(
+        const std::string& text,
+        float fontSize,
+        const std::string& fontFamily,
+        FontWeight)
+    {
+        return measureText(text, fontSize, fontFamily);
+    }
     [[nodiscard]] virtual bool hasFontFamily(
         const std::string& fontFamily) const noexcept = 0;
 
@@ -1947,6 +2028,7 @@ struct TextStyle
     Color color { 32, 36, 42, 255 };
     float fontSize { 18.0f };
     std::string fontFamily;
+    FontWeight fontWeight { FontWeight::Normal };
 };
 
 struct TextOptions
@@ -1955,6 +2037,7 @@ struct TextOptions
     Color color { 32, 36, 42, 255 };
     float fontSize { 18.0f };
     std::optional<TextStyle> style;
+    FontWeight fontWeight { FontWeight::Normal };
 };
 
 struct IconData
@@ -2174,6 +2257,10 @@ struct SliderOptions
 struct TitleBarOptions
 {
     std::string title;
+    WidgetBuilder leading {};
+    WidgetBuilder trailing {};
+    std::optional<float> captionIconSize {};
+    std::optional<float> captionIconStrokeWidth {};
 };
 
 namespace detail
@@ -3947,9 +4034,7 @@ private:
     [[nodiscard]] ButtonStyle itemStyle(
         std::size_t index,
         bool disabled) const noexcept;
-    [[nodiscard]] Color labelColor(
-        std::size_t index,
-        bool disabled) const noexcept;
+
     [[nodiscard]] std::optional<std::size_t> firstEnabledIndex() const noexcept;
     [[nodiscard]] std::optional<std::size_t> lastEnabledIndex() const noexcept;
     [[nodiscard]] std::optional<std::size_t> nextEnabledIndex(
@@ -4541,7 +4626,13 @@ public:
     bool handlePointerEvent(const PointerEvent& event) override;
 
 private:
+    class Slot;
+
     std::string m_title;
+    WidgetBuilder m_leading;
+    WidgetBuilder m_trailing;
+    std::optional<float> m_captionIconSize;
+    std::optional<float> m_captionIconStrokeWidth;
     float m_height { 42.0f };
     BoxDecoration m_decoration {
         rgb(245, 247, 250),
@@ -6697,6 +6788,11 @@ void paintBoxDecoration(
             { decoration.color });
     }
 
+    if (decoration.gradient)
+    {
+        canvas.fillLinearGradient(rect, *decoration.gradient, decoration.borderRadius);
+    }
+
     if (decoration.border.visible())
     {
         paintRoundedBorder(
@@ -7264,6 +7360,24 @@ inline void warnMissingFontFamilyOnce(
         first.alpha == second.alpha;
 }
 
+[[nodiscard]] bool sameRenderGradient(
+    const std::optional<LinearGradient>& first,
+    const std::optional<LinearGradient>& second) noexcept
+{
+    if (!first || !second)
+    {
+        return first.has_value() == second.has_value();
+    }
+
+    return first->start.x == second->start.x && first->start.y == second->start.y &&
+        first->end.x == second->end.x && first->end.y == second->end.y &&
+        std::equal(first->stops.begin(), first->stops.end(),
+            second->stops.begin(), second->stops.end(),
+            [](const GradientStop& a, const GradientStop& b) {
+                return a.position == b.position && sameRenderColor(a.color, b.color);
+            });
+}
+
 [[nodiscard]] bool sameRenderDecoration(
     const BoxDecoration& first,
     const BoxDecoration& second) noexcept
@@ -7273,7 +7387,8 @@ inline void warnMissingFontFamilyOnce(
             first.border.side.color,
             second.border.side.color) &&
         first.border.side.width == second.border.side.width &&
-        first.borderRadius == second.borderRadius;
+        first.borderRadius == second.borderRadius &&
+        sameRenderGradient(first.gradient, second.gradient);
 }
 
 [[nodiscard]] bool sameRenderTextStyle(
@@ -7282,7 +7397,8 @@ inline void warnMissingFontFamilyOnce(
 {
     return sameRenderColor(first.color, second.color) &&
         first.fontSize == second.fontSize &&
-        first.fontFamily == second.fontFamily;
+        first.fontFamily == second.fontFamily &&
+        first.fontWeight == second.fontWeight;
 }
 
 [[nodiscard]] bool sameRenderAlignment(
@@ -7296,7 +7412,7 @@ class RenderDecoratedBox final : public RenderObject
 {
 public:
     explicit RenderDecoratedBox(BoxDecoration decoration)
-        : m_decoration(decoration)
+        : m_decoration(std::move(decoration))
     {
     }
 
@@ -7306,7 +7422,7 @@ public:
         {
             return;
         }
-        m_decoration = decoration;
+        m_decoration = std::move(decoration);
         markNeedsPaint();
     }
 
@@ -8332,25 +8448,29 @@ private:
         (text[0] == ' ' || text[0] == '\t');
 }
 
-[[nodiscard]] float textLineHeight(
-    float fontSize,
-    Canvas& canvas,
-    const std::string& fontFamily = {})
+[[nodiscard]] Size measureStyledText(
+    const std::string& text,
+    const TextStyle& style,
+    Canvas& canvas)
 {
-    const Size measured = canvas.measureText("Hg", fontSize, fontFamily);
+    return canvas.measureText(text, style.fontSize, style.fontFamily, style.fontWeight);
+}
+
+[[nodiscard]] float textLineHeight(const TextStyle& style, Canvas& canvas)
+{
+    const Size measured = measureStyledText("Hg", style, canvas);
     if (measured.height > 0.0f)
     {
         return measured.height;
     }
-    return fontSize * 1.35f;
+    return style.fontSize * 1.35f;
 }
 
 [[nodiscard]] std::vector<std::string> wrappedTextLines(
     const std::string& text,
-    float fontSize,
+    const TextStyle& style,
     float maxWidth,
-    Canvas& canvas,
-    const std::string& fontFamily = {})
+    Canvas& canvas)
 {
     std::vector<std::string> lines;
     if (text.empty())
@@ -8384,10 +8504,7 @@ private:
         }
 
         const std::string candidate = line + token;
-        const Size candidateSize = canvas.measureText(
-            candidate,
-            fontSize,
-            fontFamily);
+        const Size candidateSize = measureStyledText(candidate, style, canvas);
         if (!line.empty() && candidateSize.width > maxWidth)
         {
             lines.push_back(std::move(line));
@@ -8423,7 +8540,8 @@ public:
         const bool textChanged = m_text != text;
         const bool fontMetricsChanged =
             m_style.fontSize != style.fontSize ||
-            m_style.fontFamily != style.fontFamily;
+            m_style.fontFamily != style.fontFamily ||
+            m_style.fontWeight != style.fontWeight;
         const bool layoutChanged = textChanged || fontMetricsChanged;
         const bool paintChanged = layoutChanged ||
             !sameRenderColor(m_style.color, style.color);
@@ -8454,10 +8572,7 @@ protected:
             !m_text.empty() && m_text.find('\n') == std::string::npos;
         if (canUseSingleLine)
         {
-            const Size textSize = canvas.measureText(
-                m_text,
-                m_style.fontSize,
-                m_style.fontFamily);
+            const Size textSize = measureStyledText(m_text, m_style, canvas);
             if (isUnbounded(constraints.maxWidth) ||
                 textSize.width <= constraints.maxWidth)
             {
@@ -8467,32 +8582,19 @@ protected:
             }
             else
             {
-                m_lines = wrappedTextLines(
-                    m_text,
-                    m_style.fontSize,
-                    constraints.maxWidth,
-                    canvas,
-                    m_style.fontFamily);
+                m_lines = wrappedTextLines(m_text, m_style, constraints.maxWidth, canvas);
             }
         }
         else
         {
-            m_lines = wrappedTextLines(
-                m_text,
-                m_style.fontSize,
-                constraints.maxWidth,
-                canvas,
-                m_style.fontFamily);
+            m_lines = wrappedTextLines(m_text, m_style, constraints.maxWidth, canvas);
         }
 
         if (desiredSize.width <= 0.0f)
         {
             for (const std::string& line : m_lines)
             {
-                const Size lineSize = canvas.measureText(
-                    line,
-                    m_style.fontSize,
-                    m_style.fontFamily);
+                const Size lineSize = measureStyledText(line, m_style, canvas);
                 desiredSize.width = larger(
                     desiredSize.width,
                     lineSize.width);
@@ -8500,10 +8602,7 @@ protected:
         }
         if (m_lineHeight <= 0.0f)
         {
-            m_lineHeight = textLineHeight(
-                m_style.fontSize,
-                canvas,
-                m_style.fontFamily);
+            m_lineHeight = textLineHeight(m_style, canvas);
         }
         desiredSize.height = m_lineHeight *
             static_cast<float>(m_lines.size());
@@ -8528,7 +8627,8 @@ protected:
                 { 0.0f, y },
                 { m_style.color },
                 m_style.fontSize,
-                m_style.fontFamily);
+                m_style.fontFamily,
+                m_style.fontWeight);
             y += m_lineHeight;
         }
 
@@ -8642,7 +8742,7 @@ protected:
             showingPlaceholder ? m_placeholder : m_text;
         const TextStyle& style =
             showingPlaceholder ? m_placeholderStyle : m_textStyle;
-        const float lineHeight = textLineHeight(style.fontSize, canvas);
+        const float lineHeight = textLineHeight(style, canvas);
         const float textY =
             content.y + centeredOffset(content.height, lineHeight);
         float textX = content.x;
@@ -8655,7 +8755,7 @@ protected:
             const std::string beforeCursor =
                 m_text.substr(0, cursorIndex);
             const float beforeCursorWidth =
-                canvas.measureText(beforeCursor, m_textStyle.fontSize).width;
+                measureStyledText(beforeCursor, m_textStyle, canvas).width;
             const float textOffsetX = beforeCursorWidth > content.width
                 ? content.width - beforeCursorWidth
                 : 0.0f;
@@ -8679,13 +8779,9 @@ protected:
             if (end > start)
             {
                 const float startX = textX +
-                    canvas.measureText(
-                        m_text.substr(0, start),
-                        m_textStyle.fontSize).width;
+                    measureStyledText(m_text.substr(0, start), m_textStyle, canvas).width;
                 const float endX = textX +
-                    canvas.measureText(
-                        m_text.substr(0, end),
-                        m_textStyle.fontSize).width;
+                    measureStyledText(m_text.substr(0, end), m_textStyle, canvas).width;
                 const float left = larger(content.x, startX);
                 const float right = smaller(content.x + content.width, endX);
                 if (right > left)
@@ -8712,13 +8808,9 @@ protected:
             if (end > start)
             {
                 const float startX = textX +
-                    canvas.measureText(
-                        m_text.substr(0, start),
-                        m_textStyle.fontSize).width;
+                    measureStyledText(m_text.substr(0, start), m_textStyle, canvas).width;
                 const float endX = textX +
-                    canvas.measureText(
-                        m_text.substr(0, end),
-                        m_textStyle.fontSize).width;
+                    measureStyledText(m_text.substr(0, end), m_textStyle, canvas).width;
                 const float left = larger(content.x, startX);
                 const float right = smaller(content.x + content.width, endX);
                 if (right > left)
@@ -8740,7 +8832,9 @@ protected:
                 displayText,
                 { textX, textY },
                 { style.color },
-                style.fontSize);
+                style.fontSize,
+                style.fontFamily,
+                style.fontWeight);
         }
 
         if (m_focused && m_cursorVisible)
@@ -9045,8 +9139,9 @@ inline Text::Text(TextOptions options)
     : m_text(std::move(options.value)),
       m_style(options.style.value_or(
           TextStyle {
-              options.color,
-              options.fontSize,
+              .color = options.color,
+              .fontSize = options.fontSize,
+              .fontWeight = options.fontWeight,
           }))
 {
 }
@@ -13815,7 +13910,7 @@ inline WidgetObject MenuList::buildItem(std::size_t index)
     const std::string label = index < m_items.size()
         ? m_items[index].label
         : std::string {};
-    const Color color = labelColor(index, disabled);
+    const ButtonStyle style = itemStyle(index, disabled);
     return MouseRegion({
         .onEnter = disabled
             ? VoidCallback {}
@@ -13824,14 +13919,11 @@ inline WidgetObject MenuList::buildItem(std::size_t index)
               }),
         .onLeave = VoidCallback {},
         .child = Button(
-            [this, label, color] {
+            [this, label, textStyle = style.textStyle] {
                 return Container({
                     .width = m_width,
                     .alignment = Alignments::centerLeft,
-                    .child = Text(
-                        label,
-                        color,
-                        13.0f),
+                    .child = Text(label, textStyle),
                 });
             },
             disabled
@@ -13842,7 +13934,7 @@ inline WidgetObject MenuList::buildItem(std::size_t index)
                           m_onSelected,
                           index);
                   }),
-            itemStyle(index, disabled)),
+            style),
     });
 }
 
@@ -13859,7 +13951,6 @@ inline ButtonStyle MenuList::itemStyle(
         : m_selectedIndex.has_value() && *m_selectedIndex == index
             ? m_effectiveStyle.selectedTextStyle
             : m_effectiveStyle.textStyle;
-    style.textStyle.color = labelColor(index, disabled);
     style.focusable = false;
     style.showFocusIndicator = false;
 
@@ -13904,20 +13995,6 @@ inline ButtonStyle MenuList::itemStyle(
     return style;
 }
 
-inline Color MenuList::labelColor(
-    std::size_t index,
-    bool disabled) const noexcept
-{
-    if (disabled)
-    {
-        return m_effectiveStyle.disabledTextStyle.color;
-    }
-    if (m_selectedIndex.has_value() && *m_selectedIndex == index)
-    {
-        return m_effectiveStyle.selectedTextStyle.color;
-    }
-    return m_effectiveStyle.textStyle.color;
-}
 
 inline std::optional<std::size_t> MenuList::firstEnabledIndex() const noexcept
 {
@@ -14228,21 +14305,13 @@ inline WidgetObject Select::buildTriggerContent() const
 {
     const bool placeholder =
         m_items.empty() || m_selectedIndex >= m_items.size();
-    const Color labelColor = !m_enabled
-        ? m_effectiveStyle.disabledTextStyle.color
+    const auto& labelStyle = !m_enabled
+        ? m_effectiveStyle.disabledTextStyle
         : placeholder
-            ? m_effectiveStyle.placeholderTextStyle.color
-            : m_effectiveStyle.textStyle.color;
-    const float fontSize = !m_enabled
-        ? m_effectiveStyle.disabledTextStyle.fontSize
-        : placeholder
-            ? m_effectiveStyle.placeholderTextStyle.fontSize
-            : m_effectiveStyle.textStyle.fontSize;
+            ? m_effectiveStyle.placeholderTextStyle
+            : m_effectiveStyle.textStyle;
     return Row(
-        Text(
-            selectedLabel(),
-            labelColor,
-            fontSize),
+        Text(selectedLabel(), labelStyle),
         Spacer(),
         Icon(
             IconKind::ChevronDown,
@@ -14565,15 +14634,11 @@ inline ButtonStyle Dropdown::itemStyle(bool disabled) const noexcept
 
 inline WidgetObject Dropdown::buildTriggerContent() const
 {
+    const auto& labelStyle = m_enabled
+        ? m_effectiveStyle.textStyle
+        : m_effectiveStyle.disabledTextStyle;
     return Row(
-        Text(
-            m_label,
-            m_enabled
-                ? m_effectiveStyle.textStyle.color
-                : m_effectiveStyle.disabledTextStyle.color,
-            m_enabled
-                ? m_effectiveStyle.textStyle.fontSize
-                : m_effectiveStyle.disabledTextStyle.fontSize),
+        Text(m_label, labelStyle),
         Spacer(),
         Icon(
             IconKind::ChevronDown,
@@ -15594,7 +15659,8 @@ inline void TextBox::updateTextMetrics(
         style.padding.horizontal());
     m_measuredText = displayText();
     m_measuredContentWidth = contentWidth;
-    m_measuredLineHeight = textLineHeight(style.textStyle.fontSize, canvas);
+    m_measuredLineHeight = textLineHeight(
+        m_measuredText.empty() ? style.placeholderStyle : style.textStyle, canvas);
     m_measuredCaretIndices.clear();
     m_measuredCaretStops.clear();
 
@@ -15605,9 +15671,8 @@ inline void TextBox::updateTextMetrics(
         m_measuredCaretStops.push_back(
             index == 0
                 ? 0.0f
-                : canvas.measureText(
-                    m_measuredText.substr(0, index),
-                    style.textStyle.fontSize).width);
+                : measureStyledText(
+                    m_measuredText.substr(0, index), style.textStyle, canvas).width);
 
         if (index >= m_measuredText.size())
         {
@@ -17080,8 +17145,41 @@ inline void PromptDialog::cancel()
     invokeUserCallback("PromptDialog.onCancel", onCancel);
 }
 
+class TitleBar::Slot final : public Widget
+{
+public:
+    explicit Slot(WidgetObject child) : m_child(std::move(child)) {}
+
+    WidgetObject build(BuildContext&) override { return std::move(m_child); }
+
+    void beforePaintChildren(Canvas& canvas, const Size& size) override
+    {
+        canvas.pushClipRect({ 0.0f, 0.0f, size.width, size.height });
+    }
+
+    void afterPaintChildren(Canvas& canvas, const Size&) override
+    {
+        canvas.popClip();
+    }
+
+    bool handlePointerEvent(const PointerEvent& event) override
+    {
+        // Child controls receive the event first. Unhandled slot clicks
+        // should not become window dragging or maximizing gestures.
+        return event.type == PointerEventType::Down ||
+            event.type == PointerEventType::DoubleClick;
+    }
+
+private:
+    WidgetObject m_child;
+};
+
 inline TitleBar::TitleBar(TitleBarOptions options)
-    : m_title(std::move(options.title))
+    : m_title(std::move(options.title)),
+      m_leading(std::move(options.leading)),
+      m_trailing(std::move(options.trailing)),
+      m_captionIconSize(options.captionIconSize),
+      m_captionIconStrokeWidth(options.captionIconStrokeWidth)
 {
 }
 
@@ -17107,32 +17205,50 @@ inline WidgetObject TitleBar::build(BuildContext&)
         rgb(255, 210, 210),
         closeForeground);
 
+    const float minimizeIconSize = m_captionIconSize.value_or(15.0f);
+    const float otherIconSize = m_captionIconSize.value_or(14.0f);
+    const float minimizeStrokeWidth = m_captionIconStrokeWidth.value_or(1.7f);
+    const float maximizeStrokeWidth = m_captionIconStrokeWidth.value_or(1.5f);
+    const float closeStrokeWidth = m_captionIconStrokeWidth.value_or(1.8f);
     auto buttons = Row(
         Expanded(Button(
-            [foreground] {
-                return Icon(IconKind::Minimize, 15.0f, foreground, 1.7f);
+            [foreground, minimizeIconSize, minimizeStrokeWidth] {
+                return Icon(IconKind::Minimize, minimizeIconSize, foreground, minimizeStrokeWidth);
             },
             [this] { minimizeWindow(); },
             buttonStyle)),
         Expanded(Button(
-            [foreground] {
-                return Icon(IconKind::Maximize, 14.0f, foreground, 1.5f);
+            [foreground, otherIconSize, maximizeStrokeWidth] {
+                return Icon(IconKind::Maximize, otherIconSize, foreground, maximizeStrokeWidth);
             },
             [this] { toggleMaximizeRestoreWindow(); },
             buttonStyle)),
         Expanded(Button(
-            [closeForeground] {
-                return Icon(IconKind::Close, 14.0f, closeForeground, 1.8f);
+            [closeForeground, otherIconSize, closeStrokeWidth] {
+                return Icon(IconKind::Close, otherIconSize, closeForeground, closeStrokeWidth);
             },
             [this] { closeWindow(); },
             closeStyle)));
 
+    WidgetObject caption = Text(m_title, TextStyle { foreground, 15.0f });
+    if (auto leading = m_leading ? m_leading() : WidgetObject {}; leading)
+    {
+        caption = Row(
+            Padding(EdgeInsets { .right = 8.0f }, Slot(std::move(leading))),
+            Expanded(std::move(caption)));
+    }
+    caption = Padding(EdgeInsets::symmetric(14.0f, 0.0f), std::move(caption));
+    if (auto trailing = m_trailing ? m_trailing() : WidgetObject {}; trailing)
+    {
+        caption = Row(
+            Expanded(std::move(caption)),
+            Padding(EdgeInsets { .right = 6.0f }, Slot(std::move(trailing))));
+    }
+
     return Padding(
         EdgeInsets::all(m_decoration.border.side.width),
         Row(
-            Expanded(Padding(
-                EdgeInsets::symmetric(14.0f, 0.0f),
-                Text(m_title, TextStyle { foreground, 15.0f }))),
+            Expanded(std::move(caption)),
             Container({
                 .width = buttonStyle.width * 2.0f + closeStyle.width,
                 .child = std::move(buttons),
@@ -17386,6 +17502,12 @@ public:
     [[nodiscard]] WindowState windowState() const noexcept;
 
 protected:
+    Application(
+        std::string title,
+        int width,
+        int height,
+        std::unique_ptr<RenderBackend> renderBackend,
+        std::function<std::unique_ptr<PlatformApplication>()> createPlatformApplication);
     virtual bool onInit() = 0;
     virtual void onUninit() noexcept = 0;
 
@@ -18658,6 +18780,21 @@ inline Application::Application(
     int width,
     int height,
     std::unique_ptr<RenderBackend> renderBackend)
+    : Application(
+          std::move(title),
+          width,
+          height,
+          std::move(renderBackend),
+          createDefaultPlatformApplication)
+{
+}
+
+inline Application::Application(
+    std::string title,
+    int width,
+    int height,
+    std::unique_ptr<RenderBackend> renderBackend,
+    std::function<std::unique_ptr<PlatformApplication>()> createPlatformApplication)
     : m_renderBackend(std::move(renderBackend)),
       m_windowTitle(std::move(title)),
       m_windowWidth(width),
@@ -18670,7 +18807,7 @@ inline Application::Application(
     }
     validateWindowSize(m_windowWidth, m_windowHeight);
 
-    m_platformApplication = createDefaultPlatformApplication();
+    m_platformApplication = createPlatformApplication();
     if (m_platformApplication == nullptr)
     {
         throw std::logic_error("Default platform application factory returned null.");

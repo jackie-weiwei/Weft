@@ -14,8 +14,10 @@
 #include <olectl.h>
 #include <gdiplus.h>
 
+#include <algorithm>
 #include <cmath>
 #include <filesystem>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -62,6 +64,7 @@ public:
 
     void clear(const Color& color) override;
     void fillRect(const Rect& rect, const Paint& paint) override;
+    void fillLinearGradient(const Rect& rect, const LinearGradient& gradient, float radius = 0.0f) override;
     void drawRect(const Rect& rect, const Paint& paint) override;
     void drawLine(
         const Point& start,
@@ -94,10 +97,22 @@ public:
         const Paint& paint,
         float fontSize,
         const std::string& fontFamily = {}) override;
+    void drawText(
+        const std::string& text,
+        const Point& point,
+        const Paint& paint,
+        float fontSize,
+        const std::string& fontFamily,
+        FontWeight fontWeight) override;
     [[nodiscard]] Size measureText(
         const std::string& text,
         float fontSize,
         const std::string& fontFamily = {}) override;
+    [[nodiscard]] Size measureText(
+        const std::string& text,
+        float fontSize,
+        const std::string& fontFamily,
+        FontWeight fontWeight) override;
     [[nodiscard]] bool hasFontFamily(
         const std::string& fontFamily) const noexcept override;
     bool drawCachedLayer(const void* key, const Size& size) override;
@@ -130,6 +145,7 @@ private:
     {
         std::string family;
         float size {};
+        FontWeight weight { FontWeight::Normal };
         std::unique_ptr<Gdiplus::FontFamily> resolvedFamily;
         std::unique_ptr<Gdiplus::Font> font;
     };
@@ -139,6 +155,7 @@ private:
         std::string text;
         std::string family;
         float size {};
+        FontWeight weight { FontWeight::Normal };
         std::wstring wideText;
         Gdiplus::RectF bounds;
     };
@@ -166,11 +183,13 @@ private:
         const std::string& fontFamily) const;
     [[nodiscard]] Gdiplus::Font* fontFor(
         float fontSize,
-        const std::string& fontFamily);
+        const std::string& fontFamily,
+        FontWeight fontWeight);
     [[nodiscard]] const TextMetricsEntry* textMetricsFor(
         const std::string& text,
         float fontSize,
-        const std::string& fontFamily);
+        const std::string& fontFamily,
+        FontWeight fontWeight);
     [[nodiscard]] Gdiplus::Image* imageForPath(const std::string& path);
 
     Gdiplus::Graphics* m_graphics {};
@@ -749,6 +768,91 @@ inline void GdiPlusCanvas::fillRect(const Rect& rect, const Paint& paint)
     m_graphics->FillRectangle(&brush, toGdiPlusRect(rect));
 }
 
+inline void GdiPlusCanvas::fillLinearGradient(
+    const Rect& rect, const LinearGradient& gradient, float radius)
+{
+    if (!m_graphics || rect.empty() || !detail::validGradientStops(gradient))
+    {
+        return;
+    }
+
+    const Point start = detail::gradientPoint(rect, gradient.start);
+    const Point end = detail::gradientPoint(rect, gradient.end);
+    const auto& first = gradient.stops.front();
+    const auto& last = gradient.stops.back();
+    if (gradient.stops.size() == 1 || !detail::validGradientAxis(start, end) ||
+        gradient.stops.size() > (std::numeric_limits<INT>::max)() - 2)
+    {
+        fillRoundedRect(rect, radius, { first.color });
+        return;
+    }
+
+    // A GDI+ linear brush tiles outside its axis. Extend the axis past all
+    // rectangle corners and hold the endpoint colors outside the stops.
+    const double dx = static_cast<double>(end.x) - start.x;
+    const double dy = static_cast<double>(end.y) - start.y;
+    const double lengthSquared = dx * dx + dy * dy;
+    const double origin =
+        ((static_cast<double>(rect.x) - start.x) * dx +
+         (static_cast<double>(rect.y) - start.y) * dy) / lengthSquared;
+    const double alongX = rect.width * dx / lengthSquared;
+    const double alongY = rect.height * dy / lengthSquared;
+    const double low = (std::min)(0.0, origin + (std::min)(0.0, alongX) + (std::min)(0.0, alongY));
+    const double high = (std::max)(1.0, origin + (std::max)(0.0, alongX) + (std::max)(0.0, alongY));
+    const auto pointAt = [&](double fraction) {
+        return Gdiplus::PointF(static_cast<float>(start.x + fraction * dx),
+            static_cast<float>(start.y + fraction * dy));
+    };
+
+    Gdiplus::LinearGradientBrush brush(pointAt(low), pointAt(high),
+        toGdiPlusColor(first.color), toGdiPlusColor(last.color));
+    if (brush.GetLastStatus() != Gdiplus::Ok)
+    {
+        fillRoundedRect(rect, radius, { first.color });
+        return;
+    }
+    brush.SetWrapMode(Gdiplus::WrapModeTileFlipXY);
+
+    std::vector<Gdiplus::Color> colors;
+    std::vector<Gdiplus::REAL> positions;
+    colors.reserve(gradient.stops.size() + 2);
+    positions.reserve(gradient.stops.size() + 2);
+    const auto addStop = [&](double position, Color color) {
+        colors.push_back(toGdiPlusColor(color));
+        positions.push_back(static_cast<float>((position - low) / (high - low)));
+    };
+    if (first.position > low)
+    {
+        addStop(low, first.color);
+    }
+    for (const auto& stop : gradient.stops)
+    {
+        addStop(stop.position, stop.color);
+    }
+    if (last.position < high)
+    {
+        addStop(high, last.color);
+    }
+
+    if (brush.SetInterpolationColors(colors.data(), positions.data(),
+        static_cast<INT>(colors.size())) != Gdiplus::Ok)
+    {
+        fillRoundedRect(rect, radius, { first.color });
+        return;
+    }
+
+    if (radius > 0.0f)
+    {
+        Gdiplus::GraphicsPath path;
+        addRoundedRectPath(path, rect, radius);
+        m_graphics->FillPath(&brush, &path);
+    }
+    else
+    {
+        m_graphics->FillRectangle(&brush, toGdiPlusRect(rect));
+    }
+}
+
 inline void GdiPlusCanvas::drawRect(const Rect& rect, const Paint& paint)
 {
     if (m_graphics == nullptr)
@@ -937,6 +1041,17 @@ inline void GdiPlusCanvas::drawText(
     float fontSize,
     const std::string& fontFamily)
 {
+    drawText(text, point, paint, fontSize, fontFamily, FontWeight::Normal);
+}
+
+inline void GdiPlusCanvas::drawText(
+    const std::string& text,
+    const Point& point,
+    const Paint& paint,
+    float fontSize,
+    const std::string& fontFamily,
+    FontWeight fontWeight)
+{
     if (m_graphics == nullptr || text.empty())
     {
         return;
@@ -945,8 +1060,9 @@ inline void GdiPlusCanvas::drawText(
     const TextMetricsEntry* metrics = textMetricsFor(
         text,
         fontSize,
-        fontFamily);
-    Gdiplus::Font* font = fontFor(fontSize, fontFamily);
+        fontFamily,
+        fontWeight);
+    Gdiplus::Font* font = fontFor(fontSize, fontFamily, fontWeight);
     if (metrics == nullptr || font == nullptr)
     {
         return;
@@ -974,6 +1090,15 @@ inline Size GdiPlusCanvas::measureText(
     float fontSize,
     const std::string& fontFamily)
 {
+    return measureText(text, fontSize, fontFamily, FontWeight::Normal);
+}
+
+inline Size GdiPlusCanvas::measureText(
+    const std::string& text,
+    float fontSize,
+    const std::string& fontFamily,
+    FontWeight fontWeight)
+{
     if (text.empty())
     {
         return {};
@@ -990,7 +1115,8 @@ inline Size GdiPlusCanvas::measureText(
     const TextMetricsEntry* metrics = textMetricsFor(
         text,
         fontSize,
-        fontFamily);
+        fontFamily,
+        fontWeight);
     if (metrics == nullptr)
     {
         return {};
@@ -1287,11 +1413,12 @@ inline std::unique_ptr<Gdiplus::FontFamily> GdiPlusCanvas::createFontFamily(
 
 inline Gdiplus::Font* GdiPlusCanvas::fontFor(
     float fontSize,
-    const std::string& fontFamily)
+    const std::string& fontFamily,
+    FontWeight fontWeight)
 {
     for (FontEntry& entry : m_fontCache)
     {
-        if (entry.size == fontSize && entry.family == fontFamily)
+        if (entry.size == fontSize && entry.family == fontFamily && entry.weight == fontWeight)
         {
             return entry.font.get();
         }
@@ -1304,10 +1431,14 @@ inline Gdiplus::Font* GdiPlusCanvas::fontFor(
         return nullptr;
     }
 
+    const auto style = fontWeight == FontWeight::Bold &&
+            resolvedFamily->IsStyleAvailable(Gdiplus::FontStyleBold)
+        ? Gdiplus::FontStyleBold
+        : Gdiplus::FontStyleRegular;
     auto font = std::make_unique<Gdiplus::Font>(
         resolvedFamily.get(),
         fontSize,
-        Gdiplus::FontStyleRegular,
+        style,
         Gdiplus::UnitPixel);
     if (font->GetLastStatus() != Gdiplus::Ok)
     {
@@ -1322,6 +1453,7 @@ inline Gdiplus::Font* GdiPlusCanvas::fontFor(
     m_fontCache.push_back({
         fontFamily,
         fontSize,
+        fontWeight,
         std::move(resolvedFamily),
         std::move(font),
     });
@@ -1332,13 +1464,15 @@ inline const GdiPlusCanvas::TextMetricsEntry*
 GdiPlusCanvas::textMetricsFor(
     const std::string& text,
     float fontSize,
-    const std::string& fontFamily)
+    const std::string& fontFamily,
+    FontWeight fontWeight)
 {
     for (const TextMetricsEntry& entry : m_textMetricsCache)
     {
         if (entry.size == fontSize &&
             entry.text == text &&
-            entry.family == fontFamily)
+            entry.family == fontFamily &&
+            entry.weight == fontWeight)
         {
             return &entry;
         }
@@ -1350,7 +1484,7 @@ GdiPlusCanvas::textMetricsFor(
     }
 
     std::wstring wideText = toWideString(text);
-    Gdiplus::Font* font = fontFor(fontSize, fontFamily);
+    Gdiplus::Font* font = fontFor(fontSize, fontFamily, fontWeight);
     if (wideText.empty() || font == nullptr)
     {
         return nullptr;
@@ -1374,6 +1508,7 @@ GdiPlusCanvas::textMetricsFor(
         text,
         fontFamily,
         fontSize,
+        fontWeight,
         std::move(wideText),
         bounds,
     });

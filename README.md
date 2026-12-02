@@ -36,6 +36,7 @@ Direct2D is the default.
 - **Widget-scoped async work.** Start work with `runTask()` or report progress with `runWithProgress()`. Unmounting the widget requests cancellation and suppresses pending UI callbacks. `asyncSubmit()` guards against repeated submissions while work is in progress.
 - **Windows desktop integration.** Use native IME input, the Windows clipboard, keyboard focus, and per-monitor DPI scaling.
 - **Custom drawing.** Use `CustomPaint` and the same `Canvas` API for charts, waveforms, and other visuals on Windows renderers. [Backend Switch demo](examples/backend_switch/main.cpp)
+- **Native window and styling options.** Style containers with linear gradients and text with bold weight, add widgets to the title bar, and configure executable icon resources through `Win32AppOptions`. [Examples and usage](docs/guide.zh-CN.md#渐变标题栏和窗口图标)
 
 ## Add Weft to your application
 

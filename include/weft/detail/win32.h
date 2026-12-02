@@ -15,9 +15,11 @@
 #include <dwmapi.h>
 
 #include <cmath>
+#include <cstdint>
 #include <cstring>
 #include <string>
 #include <system_error>
+#include <type_traits>
 
 #pragma comment(lib, "imm32.lib")
 #pragma comment(lib, "dwmapi.lib")
@@ -27,10 +29,16 @@
 
 
 
+struct Win32IconOptions
+{
+    std::uint16_t resourceId {};
+    std::uint16_t smallResourceId {};
+};
+
 class Win32Application final : public PlatformApplication
 {
 public:
-    Win32Application();
+    explicit Win32Application(Win32IconOptions icon = {});
     ~Win32Application() override;
 
     std::shared_ptr<Window> createWindow(
@@ -42,9 +50,12 @@ public:
     [[nodiscard]] HINSTANCE instanceHandle() const noexcept;
 
 private:
+    friend class Win32Window;
+
     void registerWindowClass();
 
     HINSTANCE m_instance {};
+    Win32IconOptions m_icon {};
     ATOM m_windowClassAtom {};
 };
 
@@ -87,8 +98,15 @@ public:
         LPARAM lParam);
 
 private:
+    struct IconDeleter
+    {
+        void operator()(HICON icon) const noexcept { DestroyIcon(icon); }
+    };
+    using OwnedIcon = std::unique_ptr<std::remove_pointer_t<HICON>, IconDeleter>;
+
     void create();
     void updateDwmFrame() noexcept;
+    void updateWindowIcons() noexcept;
     void paint();
     void startRenderRetryTimer() noexcept;
     void stopRenderRetryTimer() noexcept;
@@ -125,6 +143,8 @@ private:
     WindowState m_initialState { WindowState::Normal };
     UINT m_dpi { USER_DEFAULT_SCREEN_DPI };
     HWND m_handle {};
+    OwnedIcon m_largeIcon;
+    OwnedIcon m_smallIcon;
     POINT m_moveDragStartScreenPoint {};
     bool m_moveDragPending {};
     Rect m_textInputCursorRect {};
@@ -173,8 +193,8 @@ inline void enableDpiAwareness() noexcept
 }
 }
 
-inline Win32Application::Win32Application()
-    : m_instance(GetModuleHandleW(nullptr))
+inline Win32Application::Win32Application(Win32IconOptions icon)
+    : m_instance(GetModuleHandleW(nullptr)), m_icon(icon)
 {
     enableDpiAwareness();
 
@@ -882,6 +902,7 @@ inline void Win32Window::create()
                 SWP_NOACTIVATE);
         createRenderSurface(m_handle);
         resizeToClientSize();
+        updateWindowIcons();
     }
     catch (...)
     {
@@ -896,6 +917,46 @@ inline void Win32Window::updateDwmFrame() noexcept
     // the entire window as the client area for custom chrome.
     const MARGINS margins { 0, 0, 0, 1 };
     DwmExtendFrameIntoClientArea(m_handle, &margins);
+}
+
+inline void Win32Window::updateWindowIcons() noexcept
+{
+    const auto& options = m_platformApplication->m_icon;
+    if (options.resourceId == 0 && options.smallResourceId == 0)
+    {
+        return;
+    }
+
+    const auto load = [this](std::uint16_t id, int widthMetric, int heightMetric) -> OwnedIcon {
+        if (id == 0)
+        {
+            return {};
+        }
+        return OwnedIcon(static_cast<HICON>(LoadImageW(
+            m_platformApplication->instanceHandle(),
+            MAKEINTRESOURCEW(id),
+            IMAGE_ICON,
+            GetSystemMetricsForDpi(widthMetric, m_dpi),
+            GetSystemMetricsForDpi(heightMetric, m_dpi),
+            LR_DEFAULTCOLOR)));
+    };
+
+    if (auto largeIcon = load(options.resourceId, SM_CXICON, SM_CYICON))
+    {
+        SendMessageW(m_handle, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(largeIcon.get()));
+        m_largeIcon = std::move(largeIcon);
+    }
+
+    auto smallIcon = load(options.smallResourceId, SM_CXSMICON, SM_CYSMICON);
+    if (smallIcon == nullptr && options.smallResourceId != options.resourceId)
+    {
+        smallIcon = load(options.resourceId, SM_CXSMICON, SM_CYSMICON);
+    }
+    if (smallIcon)
+    {
+        SendMessageW(m_handle, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(smallIcon.get()));
+        m_smallIcon = std::move(smallIcon);
+    }
 }
 
 inline void Win32Window::paint()
@@ -1459,6 +1520,7 @@ inline LRESULT Win32Window::handleMessage(UINT message, WPARAM wParam, LPARAM lP
 
     case WM_DPICHANGED:
         {
+            const UINT previousDpi = m_dpi;
             m_dpi = LOWORD(wParam);
             const auto* suggestedRect = reinterpret_cast<const RECT*>(lParam);
             if (suggestedRect != nullptr)
@@ -1473,6 +1535,10 @@ inline LRESULT Win32Window::handleMessage(UINT message, WPARAM wParam, LPARAM lP
                     SWP_NOZORDER | SWP_NOACTIVATE);
             }
             resizeToClientSize();
+            if (m_dpi != previousDpi)
+            {
+                updateWindowIcons();
+            }
             invalidate();
             return 0;
         }
@@ -1699,7 +1765,10 @@ inline LRESULT Win32Window::handleMessage(UINT message, WPARAM wParam, LPARAM lP
             releaseRenderSurface();
             SetWindowLongPtr(window, GWLP_USERDATA, 0);
             m_handle = nullptr;
-            return DefWindowProcW(window, message, wParam, lParam);
+            const LRESULT result = DefWindowProcW(window, message, wParam, lParam);
+            m_smallIcon.reset();
+            m_largeIcon.reset();
+            return result;
         }
 
     default:
