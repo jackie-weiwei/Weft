@@ -30,7 +30,7 @@ Direct2D is the default.
 
 ## Features
 
-- **Efficient native rendering.** Direct2D uses dirty regions for incremental redraws. With an item builder and a fixed `itemExtent`, `ListView` and `GridView` build items in and near the viewport.
+- **Efficient native rendering.** Direct2D uses dirty regions for incremental redraws. `ListView` can lazily build and lay out fixed- or variable-height rows near the viewport. `GridView` supports the same windowing with a fixed `itemExtent`.
 - **Concise C++20 APIs.** Compose layouts with widgets and named options, connect form fields to state with `bind()`, and integrate through a single CMake target, `Weft::Win32`.
 - **Compact deployment.** Weft compiles into the application. With the static MSVC runtime (`/MT`), the asset-free Hello World example ships as a single `.exe`.
 - **Widget-scoped async work.** Start work with `runTask()` or report progress with `runWithProgress()`. Unmounting the widget requests cancellation and suppresses pending UI callbacks. `asyncSubmit()` guards against repeated submissions while work is in progress.

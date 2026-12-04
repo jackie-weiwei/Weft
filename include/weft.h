@@ -4,10 +4,12 @@
 #include <condition_variable>
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <deque>
 #include <exception>
 #include <filesystem>
 #include <functional>
@@ -1428,6 +1430,10 @@ protected:
 private:
     friend class Element;
     friend class AsyncSubmission;
+    friend class ListView;
+
+    // A viewport can reconcile its children after receiving layout constraints.
+    [[nodiscard]] virtual bool managesChildrenDuringLayout() const noexcept { return false; }
 
     template <typename Progress, typename Worker>
     void startProgressTask(
@@ -1567,16 +1573,7 @@ public:
         float contentExtent,
         float viewportExtent) noexcept
     {
-        m_contentExtent = contentExtent < 0.0f ? 0.0f : contentExtent;
-        m_viewportExtent = viewportExtent < 0.0f ? 0.0f : viewportExtent;
-        m_hasMetrics = true;
-        if (m_pendingOffset.has_value())
-        {
-            m_offset = clampOffset(*m_pendingOffset);
-            m_pendingOffset.reset();
-            return;
-        }
-        m_offset = clampOffset(m_offset);
+        setLayoutMetrics(contentExtent, viewportExtent, requestedOffset());
     }
 
     void bind(
@@ -1607,6 +1604,22 @@ public:
     }
 
 private:
+    friend class ListView;
+
+    [[nodiscard]] float requestedOffset() const noexcept
+    {
+        return m_pendingOffset.value_or(m_offset);
+    }
+
+    void setLayoutMetrics(float contentExtent, float viewportExtent, float offset) noexcept
+    {
+        m_contentExtent = contentExtent < 0.0f ? 0.0f : contentExtent;
+        m_viewportExtent = viewportExtent < 0.0f ? 0.0f : viewportExtent;
+        m_hasMetrics = true;
+        m_offset = clampOffset(offset);
+        m_pendingOffset.reset();
+    }
+
     struct Listener
     {
         const void* owner {};
@@ -1875,6 +1888,7 @@ private:
     friend class Window;
     friend class Widget;
     friend class BuildContext;
+    friend class ListView;
 
     struct StateStorage
     {
@@ -2860,6 +2874,9 @@ struct ListViewOptions
     // Builder rows use their index by default. Return a unique, stable key
     // for each item to preserve the identity of retained rows when they move.
     std::function<std::size_t(std::size_t index)> itemKey;
+    // A positive estimate enables lazy variable-height layout. Mutually
+    // exclusive with itemExtent. Rows are measured at the viewport width.
+    std::optional<float> estimatedItemExtent;
 };
 
 struct ListViewItemsOptions
@@ -2867,6 +2884,7 @@ struct ListViewItemsOptions
     float itemExtent {};
     float spacing {};
     WidgetObject empty;
+    std::optional<float> estimatedItemExtent;
 };
 
 class ListView final : public StatefulWidget
@@ -2920,7 +2938,30 @@ public:
         visibleChildRange(std::size_t childCount) const noexcept override;
 
 private:
+    struct VariableRows
+    {
+        void configure(std::size_t count, float estimate, float spacing,
+            const BoxConstraints& constraints,
+            const std::function<detail::ListItemKey(std::size_t)>& itemKey,
+            bool refresh);
+        [[nodiscard]] bool measure(std::size_t index, float height) noexcept;
+        [[nodiscard]] double offset(std::size_t index) const noexcept;
+        [[nodiscard]] std::size_t anchorAt(double pixel) const noexcept;
+        [[nodiscard]] detail::ListItemKey keyAt(std::size_t index) const;
+
+        std::vector<detail::ListItemKey> keys;
+        std::vector<float> heights; // Negative values denote unmeasured rows.
+        std::vector<double> corrections; // Fenwick tree of measured minus estimated heights.
+        BoxConstraints itemConstraints {};
+        double estimate {};
+        double spacing {};
+        double topPadding {};
+    };
+
+    [[nodiscard]] bool managesChildrenDuringLayout() const noexcept override;
     [[nodiscard]] bool virtualized() const noexcept;
+    [[nodiscard]] Size layoutVariableRows(const BoxConstraints& constraints,
+        Canvas& canvas, Element& owner) const;
     [[nodiscard]] std::pair<std::size_t, std::size_t>
         virtualBuildRange(float viewportHeight) const noexcept;
     [[nodiscard]] BoxConstraints itemConstraints(
@@ -2946,6 +2987,9 @@ private:
     std::function<detail::ListItemKey(std::size_t)> m_itemKey;
     std::size_t m_itemCount {};
     std::optional<float> m_itemExtent;
+    std::optional<float> m_estimatedItemExtent;
+    mutable std::shared_ptr<VariableRows> m_variableRows;
+    mutable bool m_refreshVariableRows { true };
     float m_cacheExtent { 200.0f };
     std::size_t m_firstBuiltIndex {};
     std::size_t m_lastBuiltIndex {};
@@ -5545,6 +5589,12 @@ inline void Element::rebuild()
     }
 
     WidgetList children = m_widget->buildChildren(context);
+    if (m_widget->managesChildrenDuringLayout())
+    {
+        m_usesBuiltChildren = true;
+        m_needsBuild = false;
+        return;
+    }
     m_usesBuiltChildren = !children.empty();
     if (children.empty())
     {
@@ -5580,10 +5630,13 @@ inline void Element::layout(
     rebuild();
 
     std::vector<Element*> children;
-    children.reserve(m_children.size());
-    for (const std::unique_ptr<Element>& child : m_children)
+    if (!m_widget->managesChildrenDuringLayout())
     {
-        children.push_back(child.get());
+        children.reserve(m_children.size());
+        for (const std::unique_ptr<Element>& child : m_children)
+        {
+            children.push_back(child.get());
+        }
     }
 
     Size childSize = m_widget->layoutChildren(
@@ -10938,6 +10991,7 @@ inline ListView::ListView(ListViewOptions options)
           options.itemExtent.has_value() && *options.itemExtent > 0.0f
               ? options.itemExtent
               : std::nullopt),
+      m_estimatedItemExtent(options.estimatedItemExtent),
       m_cacheExtent(options.cacheExtent < 0.0f ? 0.0f : options.cacheExtent),
       m_padding(options.padding),
       m_spacing(options.spacing < 0.0f ? 0.0f : options.spacing),
@@ -10950,6 +11004,13 @@ inline ListView::ListView(ListViewOptions options)
       m_scrollbarTrackColor(options.scrollbarTrackColor),
       m_scrollbarThumbColor(options.scrollbarThumbColor)
 {
+    if (m_estimatedItemExtent &&
+        (!m_itemBuilder || options.itemExtent || !m_children.empty() ||
+            !std::isfinite(*m_estimatedItemExtent) || *m_estimatedItemExtent <= 0.0f))
+    {
+        throw std::invalid_argument(
+            "Variable-height ListView requires itemBuilder and a finite positive estimatedItemExtent, without itemExtent or children.");
+    }
     if (options.itemKey)
     {
         m_itemKey = std::move(options.itemKey);
@@ -10994,14 +11055,20 @@ inline WidgetObject ListView::items(std::shared_ptr<const std::vector<Item>> val
 
     const auto snapshot = std::make_shared<Snapshot>(
         std::move(values), std::move(build), std::move(key));
-    ListView view = fixedExtent({
+    ListViewOptions listOptions {
         .itemCount = snapshot->values->size(),
         .itemBuilder = [snapshot](std::size_t row) -> WidgetObject {
             return std::invoke(snapshot->build, (*snapshot->values)[row]);
         },
-        .itemExtent = options.itemExtent,
+        .itemExtent = options.estimatedItemExtent && options.itemExtent == 0.0f
+            ? std::nullopt
+            : std::optional<float>(options.itemExtent),
         .spacing = options.spacing,
-    });
+        .estimatedItemExtent = options.estimatedItemExtent,
+    };
+    ListView view = options.estimatedItemExtent
+        ? ListView(std::move(listOptions))
+        : fixedExtent(std::move(listOptions));
     if (snapshot->values->empty() && options.empty)
     {
         return std::move(options.empty);
@@ -11040,6 +11107,15 @@ inline void ListView::adoptStateFrom(const Widget& previous)
     m_scrollbarDragStartY = listView->m_scrollbarDragStartY;
     m_scrollbarDragStartOffset = listView->m_scrollbarDragStartOffset;
     m_scrollbarDragging = listView->m_scrollbarDragging;
+    if (m_estimatedItemExtent)
+    {
+        m_variableRows = listView->m_variableRows;
+    }
+}
+
+inline bool ListView::managesChildrenDuringLayout() const noexcept
+{
+    return m_estimatedItemExtent.has_value();
 }
 
 inline bool ListView::virtualized() const noexcept
@@ -11104,6 +11180,12 @@ inline WidgetList ListView::buildChildren(BuildContext& context)
             });
     }
 
+    if (m_estimatedItemExtent)
+    {
+        m_refreshVariableRows = true;
+        return {};
+    }
+
     if (m_itemBuilder)
     {
         const auto range = virtualBuildRange(m_viewportHeight);
@@ -11124,12 +11206,360 @@ inline WidgetList ListView::buildChildren(BuildContext& context)
     return std::move(m_children);
 }
 
+inline void ListView::VariableRows::configure(std::size_t count,
+    float rowEstimate, float rowSpacing, const BoxConstraints& constraints,
+    const std::function<detail::ListItemKey(std::size_t)>& itemKey, bool refresh)
+{
+    std::vector<detail::ListItemKey> nextKeys;
+    if (refresh && itemKey)
+    {
+        nextKeys.reserve(count);
+        for (std::size_t index = 0; index < count; ++index)
+        {
+            nextKeys.push_back(itemKey(index));
+        }
+    }
+
+    const bool changedKeys = refresh && keys != nextKeys;
+    const bool changedWidth = !sameConstraints(itemConstraints, constraints);
+    if (!changedKeys && !changedWidth && count == heights.size() &&
+        rowEstimate == estimate && rowSpacing == spacing)
+    {
+        return;
+    }
+
+    if (changedWidth || changedKeys)
+    {
+        std::vector<float> nextHeights(count, -1.0f);
+        if (!changedWidth && !keys.empty() && !nextKeys.empty())
+        {
+            std::unordered_map<detail::ListItemKey, float> measuredByKey;
+            for (std::size_t index = 0; index < heights.size(); ++index)
+            {
+                if (heights[index] >= 0.0f)
+                {
+                    measuredByKey.emplace(keys[index], heights[index]);
+                }
+            }
+            for (std::size_t index = 0; index < nextKeys.size(); ++index)
+            {
+                if (const auto entry = measuredByKey.find(nextKeys[index]);
+                    entry != measuredByKey.end())
+                {
+                    nextHeights[index] = entry->second;
+                }
+            }
+        }
+        heights = std::move(nextHeights);
+    }
+    else
+    {
+        heights.resize(count, -1.0f);
+    }
+    if (changedKeys)
+    {
+        keys = std::move(nextKeys);
+    }
+
+    estimate = rowEstimate;
+    spacing = rowSpacing;
+    itemConstraints = constraints;
+    corrections.assign(count + 1, 0.0);
+    for (std::size_t end = 1; end <= count; ++end)
+    {
+        if (heights[end - 1] >= 0.0f)
+        {
+            corrections[end] += heights[end - 1] - estimate;
+        }
+        const auto parent = end + (end & (~end + 1));
+        if (parent <= count)
+        {
+            corrections[parent] += corrections[end];
+        }
+    }
+}
+
+inline bool ListView::VariableRows::measure(std::size_t index, float height) noexcept
+{
+    const double oldHeight = heights[index] >= 0.0f ? heights[index] : estimate;
+    heights[index] = height;
+    const double delta = height - oldHeight;
+    if (delta == 0.0)
+    {
+        return false;
+    }
+    for (std::size_t end = index + 1; end < corrections.size();
+         end += end & (~end + 1))
+    {
+        corrections[end] += delta;
+    }
+    return true;
+}
+
+inline double ListView::VariableRows::offset(std::size_t index) const noexcept
+{
+    double result = static_cast<double>(index) * (estimate + spacing);
+    for (std::size_t end = index; end != 0; end &= end - 1)
+    {
+        result += corrections[end];
+    }
+    return result;
+}
+
+inline std::size_t ListView::VariableRows::anchorAt(double pixel) const noexcept
+{
+    // Binary lifting finds the last row start at or before pixel in O(log n).
+    std::size_t index = 0;
+    double correction = 0.0;
+    for (std::size_t step = std::bit_floor(heights.size()); step != 0; step >>= 1)
+    {
+        const std::size_t next = index + step;
+        if (next <= heights.size() &&
+            static_cast<double>(next) * (estimate + spacing) +
+                correction + corrections[next] <= pixel)
+        {
+            index = next;
+            correction += corrections[next];
+        }
+    }
+    index = (std::min)(index, heights.size() - 1);
+    if (index + 1 < heights.size() && pixel >= offset(index + 1) - spacing)
+    {
+        // The viewport starts in a gap. Anchor the next row's visible edge.
+        ++index;
+    }
+    return index;
+}
+
+inline detail::ListItemKey ListView::VariableRows::keyAt(std::size_t index) const
+{
+    return keys.empty() ? detail::ListItemKey(index) : keys[index];
+}
+
+inline Size ListView::layoutVariableRows(const BoxConstraints& constraints,
+    Canvas& canvas, Element& owner) const
+{
+    if (!m_variableRows)
+    {
+        m_variableRows = std::make_shared<VariableRows>();
+    }
+    auto& rows = *m_variableRows;
+    const bool refresh = m_refreshVariableRows;
+    const auto constraintsForItem = itemConstraints(constraints);
+    const double requested = m_controller
+        ? m_controller->requestedOffset()
+        : m_scrollOffset;
+    const double requestedOffset = std::isfinite(requested) ? requested : 0.0;
+    const double oldPixel = requestedOffset - rows.topPadding;
+    const bool preserveAnchor = !rows.heights.empty() && requestedOffset > 0.0 && oldPixel >= 0.0;
+    const std::size_t oldIndex = preserveAnchor ? rows.anchorAt(oldPixel) : 0;
+    const double oldInset = preserveAnchor ? oldPixel - rows.offset(oldIndex) : 0.0;
+    const std::optional<detail::ListItemKey> oldKey =
+        preserveAnchor && refresh && !rows.keys.empty()
+            ? std::optional(rows.keys[oldIndex]) : std::nullopt;
+
+    rows.configure(m_itemCount, *m_estimatedItemExtent, m_spacing,
+        constraintsForItem, m_itemKey, refresh);
+    rows.topPadding = m_padding.top;
+
+    const bool wrapHeight = isUnbounded(constraints.maxHeight);
+    const double viewportHeight = constraints.maxHeight;
+    const double cache = std::isfinite(m_cacheExtent) ? m_cacheExtent : 0.0;
+    const auto contentHeight = [&] {
+        return m_padding.vertical() + rows.offset(m_itemCount) -
+            (m_itemCount != 0 ? rows.spacing : 0.0);
+    };
+    const auto clampOffset = [&](double offset) {
+        return wrapHeight ? 0.0 :
+            std::clamp(offset, 0.0, (std::max)(0.0, contentHeight() - viewportHeight));
+    };
+    double scrollOffset = clampOffset(requestedOffset);
+
+    auto oldChildren = std::move(owner.m_children);
+    owner.m_children.clear();
+    std::unordered_map<detail::ListItemKey, std::size_t> oldPositions;
+    for (std::size_t index = 0; index < oldChildren.size(); ++index)
+    {
+        const Widget* widget = oldChildren[index]->widget();
+        if (const auto id = widget->reconciliationId())
+        {
+            oldPositions.emplace(*id, index);
+        }
+        else if (const auto key = widget->reconciliationKey())
+        {
+            oldPositions.emplace(std::string(*key), index);
+        }
+    }
+
+    bool heightChanged = false;
+    const auto layOutRow = [&](std::size_t index) {
+        auto key = rows.keyAt(index);
+        const auto match = oldPositions.find(key);
+        auto child = match == oldPositions.end()
+            ? nullptr : std::move(oldChildren[match->second]);
+        if (refresh || !child)
+        {
+            WidgetPtr widget = makeWidget<detail::VirtualizedItem>(
+                std::move(key), m_itemBuilder(index));
+            if (child && child->canUpdateWith(widget.get()))
+            {
+                child->updateWidget(std::move(widget));
+            }
+            else
+            {
+                child = std::make_unique<Element>(std::move(widget),
+                    owner.m_repaintCallback, owner.m_windowActions, &owner);
+            }
+        }
+        child->layout(constraintsForItem, canvas);
+        heightChanged = rows.measure(index, child->size().height) || heightChanged;
+        return child;
+    };
+
+    std::size_t first = 0;
+    std::deque<std::unique_ptr<Element>> measured;
+    const bool viewportReachesRows = viewportHeight > 0.0 &&
+        (preserveAnchor || scrollOffset + viewportHeight + cache > m_padding.top);
+    if (m_itemCount != 0 && (wrapHeight || viewportReachesRows))
+    {
+        std::size_t anchor = 0;
+        double inset = 0.0;
+        if (!wrapHeight)
+        {
+            anchor = rows.anchorAt(scrollOffset - m_padding.top);
+            inset = scrollOffset - m_padding.top - rows.offset(anchor);
+            if (preserveAnchor)
+            {
+                anchor = (std::min)(oldIndex, m_itemCount - 1);
+                inset = oldInset;
+                if (oldKey && !rows.keys.empty())
+                {
+                    const auto match = std::find(rows.keys.begin(), rows.keys.end(), *oldKey);
+                    if (match != rows.keys.end())
+                    {
+                        anchor = static_cast<std::size_t>(match - rows.keys.begin());
+                    }
+                    else
+                    {
+                        inset = 0.0;
+                    }
+                }
+            }
+        }
+
+        first = anchor;
+        std::size_t pastLast = anchor + 1;
+        measured.push_back(layOutRow(anchor));
+        while (true)
+        {
+            // Measurements before the anchor move its absolute offset, while
+            // its position inside the viewport stays the same.
+            const double gap = anchor + 1 < m_itemCount ? m_spacing : m_padding.bottom;
+            scrollOffset = clampOffset(m_padding.top + rows.offset(anchor) +
+                (std::min)(inset, rows.heights[anchor] + gap));
+            const double firstTop = m_padding.top + rows.offset(first);
+            const double bufferStart = scrollOffset - cache;
+            if (first > 0 && (firstTop > bufferStart ||
+                (refresh && firstTop == bufferStart && m_spacing == 0.0f &&
+                    rows.heights[first - 1] == 0.0f)))
+            {
+                measured.push_front(layOutRow(--first));
+            }
+            else if (pastLast < m_itemCount && (wrapHeight ||
+                m_padding.top + rows.offset(pastLast) < scrollOffset + viewportHeight + cache))
+            {
+                measured.push_back(layOutRow(pastLast++));
+            }
+            else
+            {
+                break;
+            }
+        }
+    }
+
+    // Recalculate the retained interval after clamping at the new content end.
+    // Anything measured outside it contributes a height, but need not stay mounted.
+    if (!wrapHeight)
+    {
+        while (!measured.empty() && m_padding.top + rows.offset(first + 1) <= scrollOffset - cache)
+        {
+            measured.pop_front();
+            ++first;
+        }
+        while (!measured.empty() && m_padding.top + rows.offset(first + measured.size() - 1) >=
+            scrollOffset + viewportHeight + cache)
+        {
+            measured.pop_back();
+        }
+    }
+
+    m_contentHeight = static_cast<float>(contentHeight());
+    float width = constraints.maxWidth;
+    if (isUnbounded(width))
+    {
+        width = 0.0f;
+        for (const auto& child : measured)
+        {
+            width = larger(width, child->size().width);
+        }
+        width += m_padding.horizontal() + scrollbarGutter();
+    }
+    const Size viewport = constraints.constrain({
+        width, fillSize(constraints.maxHeight, m_contentHeight),
+    });
+    m_layoutSize = viewport;
+    m_viewportHeight = viewport.height;
+    m_scrollOffset = static_cast<float>(scrollOffset);
+    clampScrollOffset(m_viewportHeight);
+    if (m_controller != nullptr)
+    {
+        // Apply the corrected offset with the new metrics without scheduling
+        // another scroll layout or exposing an intermediate clamped offset.
+        m_controller->setLayoutMetrics(m_contentHeight, m_viewportHeight, m_scrollOffset);
+    }
+
+    auto& offsets = owner.m_childOffsets;
+    offsets.clear();
+    offsets.reserve(measured.size());
+    owner.m_children.reserve(measured.size());
+    m_firstVisibleChild = measured.size();
+    m_lastVisibleChild = 0;
+    const float availableWidth = shrink(
+        viewport.width, m_padding.horizontal() + scrollbarGutter());
+    double rowY = m_padding.top + rows.offset(first) - m_scrollOffset;
+    for (auto& child : measured)
+    {
+        const std::size_t local = offsets.size();
+        const Size size = child->size();
+        if (rowY + size.height > 0.0 && rowY < m_viewportHeight)
+        {
+            m_firstVisibleChild = (std::min)(m_firstVisibleChild, local);
+            m_lastVisibleChild = local + 1;
+        }
+        offsets.push_back({ m_padding.left + itemX(availableWidth, size.width),
+            static_cast<float>(rowY) });
+        rowY += size.height + rows.spacing;
+        owner.m_children.push_back(std::move(child));
+    }
+    m_refreshVariableRows = false;
+    if (heightChanged)
+    {
+        owner.markNeedsPaint();
+    }
+    return viewport;
+}
+
 inline Size ListView::layoutChildren(
     const BoxConstraints& constraints,
     Canvas& canvas,
     const std::vector<Element*>& children,
     std::vector<Point>& childOffsets) const
 {
+    if (m_estimatedItemExtent && m_element != nullptr)
+    {
+        return layoutVariableRows(constraints, canvas, *m_element);
+    }
+
     childOffsets.clear();
     childOffsets.resize(children.size());
 

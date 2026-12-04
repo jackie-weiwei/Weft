@@ -4,7 +4,7 @@ Weft 是 C++20 桌面 UI 头文件库。本文使用 Windows 和 MSVC，渲染�
 
 ## 项目特点
 
-- **注重渲染性能。** Direct2D 支持按脏区域局部重绘。给 `ListView` 或 `GridView` 设置条目构建器和固定的 `itemExtent`，就能按可见区和附近的缓存范围构建条目。
+- **注重渲染性能。** Direct2D 支持按脏区域局部重绘。`ListView` 支持固定或可变行高的懒构建和布局。`GridView` 使用固定的 `itemExtent` 按范围构建条目。
 - **API 简洁。** 用声明式组件和具名选项组织布局，用 `bind()` 连接表单和状态。CMake 通过 `add_subdirectory()` 和 `Weft::Win32` 接入。
 - **发布文件少。** Weft 的头文件随应用一起编译。仅使用系统资源的 Hello World 示例启用静态 MSVC 运行库（`/MT`）后，可以发布为单个 `.exe`。
 - **异步任务跟随组件生命周期。** `runTask()` 执行后台任务，`runWithProgress()` 报告进度。卸载组件时发出取消信号并拦截迟到的 UI 回调。`asyncSubmit()` 会拦截执行期间的重复提交。
@@ -188,6 +188,25 @@ build\weft_backend_switch.exe --backend gdiplus
 ![任务队列的异步编辑表单](screenshots/task-editor.png)
 
 例子都使用公共接口。可以直接看[仪表盘](../examples/dashboard/main.cpp)的图表、[任务队列](../examples/task_queue/main.cpp)的筛选和保存，或[信号工作室](../examples/signal_studio/main.cpp)的控件绑定。
+
+## 可变行高的懒列表
+
+把列表放在有高度约束的容器里，例如 `Column` 的 `Expanded`。用 `estimatedItemExtent` 提供未测量行的初始高度估计，单位为 DIP。行高由行组件自身决定。
+
+```cpp
+auto list = ListView::items(cabinets, {
+    .spacing = 12.0f,
+    .estimatedItemExtent = 160.0f,
+}, [](const Cabinet& cabinet) {
+    return CabinetRow(cabinet);
+}, [](const Cabinet& cabinet) {
+    return cabinet.id;
+});
+```
+
+列表只挂载并布局可见范围和缓冲区内的行。测过的高度按键缓存，行高更新时尽量保持视口顶端的同一项及其行内偏移。宽度变化时会重新测量。尚未测过的行使用估计高度，因此远距离滚动和滚动条长度会随测量校正。
+
+为每行提供唯一且稳定的 ID。行离开缓冲区后组件会卸载，需要跨滚动保存的编辑或展开状态可放在列表外。直接使用 `ListViewOptions` 时，可以用 `itemBuilder`、数值 `itemKey` 和 `estimatedItemExtent`，并用 `cacheExtent` 调整视口两侧的缓冲距离。
 
 ## 开发里程碑
 

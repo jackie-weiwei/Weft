@@ -589,6 +589,314 @@ static void testFixedExtentList()
     ++testCount;
 }
 
+struct VariableListRowProbe
+{
+    std::size_t builds {};
+    std::size_t layouts {};
+    std::size_t state {};
+    const Element* element {};
+    MountToken mount;
+
+    [[nodiscard]] Rect bounds() const
+    {
+        expect(mount.mounted(), "the requested row should be retained");
+        const auto bounds = element->boundsInWindow();
+        expect(bounds.has_value(), "the requested row should be laid out");
+        return *bounds;
+    }
+};
+
+class TestVariableListRow final : public Widget
+{
+public:
+    TestVariableListRow(float height, VariableListRowProbe& observed, std::size_t& nextState,
+        std::optional<float> narrowHeight = std::nullopt)
+        : m_height(height), m_observed(observed), m_nextState(nextState), m_narrowHeight(narrowHeight)
+    {
+        ++m_observed.builds;
+    }
+
+    void setHeight(float height)
+    {
+        m_height = height;
+        markNeedsLayout();
+    }
+
+    WidgetObject build(BuildContext& context) override
+    {
+        auto& state = context.state<std::size_t>();
+        if (state == 0)
+        {
+            state = ++m_nextState;
+        }
+        m_observed.state = state;
+        m_observed.element = &context.element();
+        m_observed.mount = mountToken();
+        return {};
+    }
+
+    [[nodiscard]] Size layoutSize(
+        const BoxConstraints& constraints, const Size&, const Size&) const override
+    {
+        ++m_observed.layouts;
+        const float height = constraints.maxWidth < 250.0f ? m_narrowHeight.value_or(m_height) : m_height;
+        return constraints.constrain({10.0f, height});
+    }
+
+private:
+    float m_height;
+    VariableListRowProbe& m_observed;
+    std::size_t& m_nextState;
+    std::optional<float> m_narrowHeight;
+};
+
+static void testVariableExtentListVirtualizesAndCaches()
+{
+    constexpr std::size_t rowCount = 10000;
+    constexpr float estimate = 40.0f;
+    constexpr float spacing = 3.0f;
+    constexpr EdgeInsets padding {0.0f, 7.0f, 0.0f, 11.0f};
+    constexpr std::array<float, 4> shorterRows {20.0f, 30.0f, 25.0f, 20.0f};
+    constexpr float measuredDelta = -65.0f;
+    std::unordered_map<std::size_t, VariableListRowProbe> observed;
+    std::size_t nextState {};
+    ScrollController controller;
+    ListView list({
+        .controller = &controller,
+        .itemCount = rowCount,
+        .itemBuilder = [&](std::size_t index) {
+            const float height = index < shorterRows.size() ? shorterRows[index] : estimate;
+            return TestVariableListRow(height, observed[index], nextState);
+        },
+        .cacheExtent = 20.0f,
+        .padding = padding,
+        .spacing = spacing,
+        .estimatedItemExtent = estimate,
+    });
+    Element root(&list);
+    LayoutCanvas canvas;
+    const auto viewport = BoxConstraints::tight({300.0f, 110.0f});
+    root.layout(viewport, canvas);
+
+    expect(observed.size() <= 10, "initial layout should build only the viewport and its buffer");
+    expect(observed.contains(0) && observed.contains(3), "initial layout should build the visible rows");
+    expectNear(observed.at(0).bounds().height, 20.0f, "the estimate must not force a row height");
+    expectNear(observed.at(0).bounds().y, 7.0f, "the first row should include top padding");
+    expectNear(observed.at(3).bounds().y, 91.0f,
+        "one layout should cover rows revealed when estimates shrink");
+    const float measuredContent = padding.vertical() + rowCount * estimate
+        + (rowCount - 1) * spacing + measuredDelta;
+    expectNear(controller.contentExtent(), measuredContent,
+        "the scroll extent should combine measured heights, unmeasured estimates, padding and spacing");
+
+    const std::size_t rowOneBuilds = observed.at(1).builds;
+    const std::size_t rowOneLayouts = observed.at(1).layouts;
+    controller.jumpTo(8.0f);
+    root.layout(viewport, canvas);
+    expectNear(observed.at(0).bounds().y, -1.0f, "scrolling should reposition the retained rows");
+    expect(observed.at(1).builds == rowOneBuilds && observed.at(1).layouts == rowOneLayouts,
+        "scrolling within the same window should reuse clean rows");
+
+    constexpr std::size_t target = 7000;
+    const float targetTop = padding.top + target * (estimate + spacing) + measuredDelta;
+    const std::size_t initialBuilds = observed.size();
+    controller.jumpTo(targetTop + 8.0f);
+    root.layout(viewport, canvas);
+    expect(observed.size() <= initialBuilds + 10 && !observed.contains(target / 2),
+        "jumping deep into the list must not build or lay out intermediate rows");
+    expect(observed.contains(target), "a deep jump should build the destination rows");
+    expectNear(observed.at(target).bounds().y, -8.0f,
+        "the jump should account for previously measured rows above the target");
+    expect(!observed.at(0).mount.mounted(), "rows outside the buffer should be released");
+    expectNear(controller.contentExtent(), measuredContent,
+        "releasing offscreen rows should retain their measured heights");
+    ++testCount;
+}
+
+struct VariableListItem
+{
+    std::size_t id;
+    float height {40.0f};
+};
+
+class TestVariableListHost final : public Widget
+{
+public:
+    explicit TestVariableListHost(ScrollController& controller)
+        : m_controller(controller)
+    {
+    }
+
+    void setItems(const std::vector<VariableListItem>& items)
+    {
+        m_items = std::make_shared<const std::vector<VariableListItem>>(items);
+        setState();
+    }
+
+    WidgetObject build(BuildContext&) override
+    {
+        const auto items = m_items;
+        return ListView({
+            .controller = &m_controller,
+            .itemCount = items->size(),
+            .itemBuilder = [this, items](std::size_t index) {
+                const auto& item = (*items)[index];
+                return TestVariableListRow(item.height, observed[item.id], m_nextState);
+            },
+            .cacheExtent = 100.0f,
+            .itemKey = [items](std::size_t index) { return (*items)[index].id; },
+            .estimatedItemExtent = 40.0f,
+        });
+    }
+
+    std::unordered_map<std::size_t, VariableListRowProbe> observed;
+
+private:
+    ScrollController& m_controller;
+    std::shared_ptr<const std::vector<VariableListItem>> m_items;
+    std::size_t m_nextState {};
+};
+
+static void testVariableExtentListKeepsScrollAnchor()
+{
+    ScrollController controller;
+    TestVariableListHost list(controller);
+    std::vector<VariableListItem> items;
+    for (std::size_t index = 0; index < 50; ++index)
+    {
+        items.push_back({index + 100});
+    }
+    list.setItems(items);
+    Element root(&list);
+    LayoutCanvas canvas;
+    const auto viewport = BoxConstraints::loose({300.0f, 100.0f});
+    root.layout(viewport, canvas);
+    controller.jumpTo(90.0f);
+    root.layout(viewport, canvas);
+
+    const std::size_t anchor = items[2].id;
+    const std::size_t originalState = list.observed.at(anchor).state;
+    const std::size_t following = items[3].id;
+    const std::size_t followingState = list.observed.at(following).state;
+    expectNear(list.observed.at(anchor).bounds().y, -10.0f, "start partway through the anchor row");
+
+    items[0].height = 72.0f;
+    const auto& rowAbove = list.observed.at(items[0].id);
+    expect(rowAbove.mount.mounted(), "the row above the anchor should be buffered");
+    auto* rowWidget = static_cast<TestVariableListRow*>(rowAbove.element->widget());
+    rowWidget->setHeight(items[0].height);
+    root.layout(viewport, canvas);
+    expectNear(controller.offset(), 122.0f, "growth above the viewport should correct the scroll offset");
+    expectNear(list.observed.at(anchor).bounds().y, -10.0f, "growth above the viewport should not move the anchor");
+
+    items[2].height = 80.0f;
+    list.setItems(items);
+    root.layout(viewport, canvas);
+    expectNear(controller.offset(), 122.0f, "growing the anchor should preserve its intra-row scroll position");
+    expectNear(list.observed.at(following).bounds().y, 70.0f, "later rows should follow the new anchor height");
+
+    std::swap(items[1], items[2]);
+    list.setItems(items);
+    root.layout(viewport, canvas);
+    expectNear(controller.offset(), 82.0f, "the anchor should follow its key when rows move");
+    expectNear(list.observed.at(anchor).bounds().y, -10.0f, "the reordered anchor should remain at its screen position");
+    expect(list.observed.at(anchor).state == originalState && list.observed.at(following).state == followingState,
+        "height changes and reordering should retain mounted keyed row state");
+
+    const std::size_t distantAnchor = items[20].id;
+    const std::size_t resizedRow = items[0].id;
+    controller.jumpTo(882.0f);
+    root.layout(viewport, canvas);
+    expectNear(list.observed.at(distantAnchor).bounds().y, -10.0f, "cached heights should affect later rows");
+    expect(!list.observed.at(resizedRow).mount.mounted(), "the measured row should be unmounted");
+    const std::size_t resizedBuilds = list.observed.at(resizedRow).builds;
+    std::swap(items[0], items[30]);
+    list.setItems(items);
+    root.layout(viewport, canvas);
+    expectNear(controller.offset(), 850.0f, "an offscreen height should move with its key");
+    expectNear(list.observed.at(distantAnchor).bounds().y, -10.0f, "offscreen reordering should preserve the viewport anchor");
+    expect(list.observed.at(resizedRow).builds == resizedBuilds,
+        "moving an offscreen measurement should not rebuild its row");
+
+    list.setItems({});
+    root.layout(viewport, canvas);
+    expectNear(controller.offset(), 0.0f, "removing all rows should clamp the scroll offset to zero");
+    expectNear(controller.contentExtent(), 0.0f, "an empty list should release its measured extent");
+    expect(!list.observed.at(distantAnchor).mount.mounted(), "an empty list should unmount retained rows");
+    ++testCount;
+}
+
+static void testVariableExtentListWidthReflow()
+{
+    constexpr std::array<float, 3> narrowRows {70.0f, 40.0f, 60.0f};
+    std::unordered_map<std::size_t, VariableListRowProbe> observed;
+    std::size_t nextState {};
+    ScrollController controller;
+    ListView list({
+        .controller = &controller,
+        .itemCount = 50,
+        .itemBuilder = [&](std::size_t index) {
+            const float narrowHeight = index < narrowRows.size() ? narrowRows[index] : 40.0f;
+            return TestVariableListRow(40.0f, observed[index], nextState, narrowHeight);
+        },
+        .cacheExtent = 80.0f,
+        .spacing = 12.0f,
+        .estimatedItemExtent = 40.0f,
+    });
+    Element root(&list);
+    LayoutCanvas canvas;
+    const auto wide = BoxConstraints::tight({300.0f, 100.0f});
+    const auto narrow = BoxConstraints::tight({200.0f, 100.0f});
+    root.layout(wide, canvas);
+    controller.jumpTo(114.0f);
+    root.layout(wide, canvas);
+    const std::size_t anchorState = observed.at(2).state;
+
+    root.layout(narrow, canvas);
+    expectNear(controller.offset(), 144.0f, "width-dependent growth above the anchor should shift the offset");
+    expectNear(observed.at(2).bounds().y, -10.0f, "the viewport anchor should survive width reflow");
+    expectNear(observed.at(2).bounds().height, 60.0f, "narrower constraints should update cached row heights");
+    expectNear(observed.at(3).bounds().y, 62.0f, "next rows should follow the reflowed height and spacing");
+
+    root.layout(wide, canvas);
+    expectNear(controller.offset(), 114.0f, "restored width should replace previously cached heights");
+    expectNear(observed.at(2).bounds().y, -10.0f, "expanding the width should preserve the same anchor");
+    expect(observed.at(2).state == anchorState, "reflow should preserve the retained row's state");
+
+    controller.jumpTo(45.0f);
+    root.layout(wide, canvas);
+    expectNear(observed.at(1).bounds().y, 7.0f, "the viewport should start in the gap before a visible row");
+    root.layout(narrow, canvas);
+    expectNear(controller.offset(), 75.0f, "reflow should move the scroll offset within the same gap");
+    expectNear(observed.at(1).bounds().y, 7.0f, "reflow inside a gap should preserve the next row's position");
+    ++testCount;
+}
+
+static void testVariableExtentListSingleRow()
+{
+    VariableListRowProbe observed;
+    std::size_t nextState {};
+    ScrollController controller;
+    controller.jumpTo(1000.0f);
+    ListView list({
+        .controller = &controller,
+        .itemCount = 1,
+        .itemBuilder = [&](std::size_t) { return TestVariableListRow(25.0f, observed, nextState); },
+        .cacheExtent = 0.0f,
+        .padding = {0.0f, 17.0f, 0.0f, 29.0f},
+        .spacing = 10.0f,
+        .estimatedItemExtent = 100.0f,
+    });
+    Element root(&list);
+    LayoutCanvas canvas;
+    root.layout(BoxConstraints::tight({300.0f, 100.0f}), canvas);
+    expect(observed.builds == 1 && observed.layouts == 1, "the only row should be built and laid out once");
+    expectNear(observed.bounds().y, 17.0f, "the only row should appear after top padding");
+    expectNear(controller.contentExtent(), 71.0f, "a single row should include padding without inter-row spacing");
+    expectNear(controller.offset(), 0.0f, "initial scroll should clamp after measuring a shorter single row");
+    ++testCount;
+}
+
 static void testListItems()
 {
     std::vector<std::size_t> values {30, 10, 20};
@@ -678,6 +986,11 @@ private:
 class TestKeyedList final : public Widget
 {
 public:
+    explicit TestKeyedList(bool variableExtent)
+        : m_variableExtent(variableExtent)
+    {
+    }
+
     void setItems(std::vector<TestListRecord> values, bool numericKeys = false)
     {
         setState([&] {
@@ -693,12 +1006,15 @@ public:
             builtItems.push_back(&item);
             return TestListRow(item.id, observed);
         };
+        ListViewItemsOptions options = m_variableExtent
+            ? ListViewItemsOptions {.estimatedItemExtent = 50.0f}
+            : ListViewItemsOptions {.itemExtent = 50.0f};
         if (m_numericKeys)
         {
-            return ListView::items(snapshot, {.itemExtent = 50.0f}, row,
+            return ListView::items(snapshot, std::move(options), row,
                 [](const TestListRecord& item) { return item.numericId; });
         }
-        return ListView::items(snapshot, {.itemExtent = 50.0f}, row,
+        return ListView::items(snapshot, std::move(options), row,
             [](const TestListRecord& item) -> std::string_view { return item.id; });
     }
 
@@ -707,12 +1023,13 @@ public:
     TestListState observed;
 
 private:
+    bool m_variableExtent;
     bool m_numericKeys {};
 };
 
-static void testStringListKeyReconciliation()
+static void testStringListKeyReconciliation(bool variableExtent)
 {
-    TestKeyedList list;
+    TestKeyedList list(variableExtent);
     list.setItems({{"1", 1}, {"JOB-2", 2}, {"job-2", 3}});
     Element root(&list);
     LayoutCanvas canvas;
@@ -753,8 +1070,13 @@ int main()
         testTitleBarCustomSlotsRespondToClicks();
         testDecorationPaintsRoundedGradient();
         testFixedExtentList();
+        testVariableExtentListVirtualizesAndCaches();
+        testVariableExtentListKeepsScrollAnchor();
+        testVariableExtentListWidthReflow();
+        testVariableExtentListSingleRow();
         testListItems();
-        testStringListKeyReconciliation();
+        testStringListKeyReconciliation(false);
+        testStringListKeyReconciliation(true);
         std::cout << "Passed " << testCount << " core tests\n";
         return 0;
     }
